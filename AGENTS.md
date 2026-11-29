@@ -4,12 +4,6 @@ InOri is a Rust workspace monorepo containing CLI tools and shared utility crate
 
 - Repository: <https://github.com/MidAutumnMoon/InOri>
 
-## Make changes
-
-- Make systematic changes. Don't be scoped to the spot you are looking at.
-- Make breaking changes. Trace, find, redesign, from top to bottom.
-- Challenge existing designs.
-
 ## Workspace Layout
 
 ### Binary Crates
