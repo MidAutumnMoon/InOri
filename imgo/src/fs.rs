@@ -55,10 +55,8 @@ pub fn collect_images(
     let mut images = Vec::new();
     for entry in walker.into_iter().filter_entry(include_entry) {
         let entry = entry.context("walk image workspace")?;
-        #[expect(
-            clippy::filetype_is_file,
-            reason = "only regular files are valid image inputs; symlinks and special files are skipped"
-        )]
+        // Only regular files are valid image inputs; symlinks and special
+        // files are skipped.
         if !entry.file_type().is_file() {
             continue;
         }
