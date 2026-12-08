@@ -24,7 +24,7 @@ serde_json.workspace = true
 strum.workspace = true
 tempfile = "3.24.0"
 tracing.workspace = true
-walkdir = "2.5.0"
+walkdir = "3.0.0"
 
 [lints]
 workspace = true

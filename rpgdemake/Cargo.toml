@@ -21,7 +21,7 @@ rootcause.workspace = true
 serde_json.workspace = true
 tap.workspace = true
 tracing.workspace = true
-walkdir = "2"
+walkdir = "3"
 
 [dev-dependencies]
 assert_fs.workspace = true
