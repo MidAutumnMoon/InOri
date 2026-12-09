@@ -12,7 +12,6 @@ InOri is a Rust workspace monorepo containing CLI tools and shared utility crate
 | -------------- | -------------------------------------------------------- |
 | `derputils`    | Miscellaneous utilities                                  |
 | `imgo`         | Image batch processing and transcoding                   |
-| `lny`          | Symlink manager driven by JSON blueprints with templates |
 | `rpgdemake`    | Batch decryption of RPG Maker MV/MZ encrypted assets     |
 
 ### Shared Library Crates (`crates/`)
