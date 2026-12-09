@@ -42,8 +42,6 @@ use crate::pipeline::Job;
 use crate::pipeline::run_jobs;
 use crate::recipe::Recipe;
 use crate::recipe::Step;
-use crate::transcoder::Outcome;
-use crate::transcoder::Tool;
 use crate::transcoder::avif::Avif;
 use crate::transcoder::avif::Chroma;
 use crate::transcoder::jxl::Jxl;
@@ -52,6 +50,8 @@ use crate::transcoder::magick::Denoise;
 use crate::transcoder::magick::FlattenSandTone;
 use crate::transcoder::magick::Mode;
 use crate::transcoder::magick::SandToneStrength;
+use crate::transcoder::operation::Outcome;
+use crate::transcoder::tool::Tool;
 
 const PLAN_VERSION: u32 = 5;
 const DEFAULT_PLAN_NAME: &str = "imgo-plan.json";

@@ -12,11 +12,11 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::img::ImageFormat;
-use crate::transcoder::Meta;
-use crate::transcoder::Operation;
-use crate::transcoder::Outcome;
-use crate::transcoder::Tool;
-use crate::transcoder::run_command;
+use crate::transcoder::command::run_command;
+use crate::transcoder::operation::Meta;
+use crate::transcoder::operation::Operation;
+use crate::transcoder::operation::Outcome;
+use crate::transcoder::tool::Tool;
 
 /// Chroma sampling requested from `avifenc`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

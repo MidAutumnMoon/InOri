@@ -558,7 +558,7 @@ fn analyze_rgba(pixels: &image::RgbaImage) -> ImageFeatures {
         levels += 1;
         let count_f64 = count_as_f64(count);
         let probability = count_f64 / total_f64;
-        entropy -= probability * probability.log2();
+        entropy = probability.mul_add(-probability.log2(), entropy);
         if (THRESHOLD_STABILITY_MIN..=THRESHOLD_STABILITY_MAX)
             .contains(&level)
         {
@@ -569,9 +569,9 @@ fn analyze_rgba(pixels: &image::RgbaImage) -> ImageFeatures {
         } else {
             level
         };
-        binary_error_sum +=
+        binary_error_sum =
             f64::from(u32::try_from(binary_error).unwrap_or_default())
-                * count_f64;
+                .mul_add(count_f64, binary_error_sum);
     }
     let exact_bilevel = total_pixels > 0
         && colorful_pixels == 0

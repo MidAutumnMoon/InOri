@@ -11,15 +11,15 @@ use tempfile::Builder;
 use tempfile::NamedTempFile;
 
 use crate::img::ImageFormat;
-use crate::transcoder::Meta as _;
-use crate::transcoder::Operation as _;
-use crate::transcoder::Outcome;
-use crate::transcoder::Tool;
 use crate::transcoder::avif::Avif;
 use crate::transcoder::jxl::Jxl;
 use crate::transcoder::magick::CleanScan;
 use crate::transcoder::magick::Denoise;
 use crate::transcoder::magick::FlattenSandTone;
+use crate::transcoder::operation::Meta as _;
+use crate::transcoder::operation::Operation as _;
+use crate::transcoder::operation::Outcome;
+use crate::transcoder::tool::Tool;
 
 /// A serializable operation in a recipe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

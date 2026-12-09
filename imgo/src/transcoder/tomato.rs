@@ -10,8 +10,8 @@ use rootcause::bail;
 
 use crate::img::ImageFormat;
 use crate::tomato::scramble_image;
-use crate::transcoder::Meta;
-use crate::transcoder::Pixel;
+use crate::transcoder::operation::Meta;
+use crate::transcoder::operation::Pixel;
 
 /// 番茄图: scramble/descramble images via a Gilbert-curve pixel
 /// permutation. Output is always PNG (lossless).

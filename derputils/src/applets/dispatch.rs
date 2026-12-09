@@ -64,7 +64,6 @@ fn report_unknown_applet(name: &OsStr) -> ExitCode {
     ExitCode::FAILURE
 }
 
-#[must_use]
 pub fn dispatch(invoked_as: &OsStr, args: &[OsString]) -> ExitCode {
     let invoked_name = Path::new(invoked_as)
         .file_name()

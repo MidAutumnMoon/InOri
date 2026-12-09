@@ -37,8 +37,8 @@ use crate::fs::selected_image;
 use crate::img::Image;
 use crate::img::ImageFormat;
 use crate::recipe::Recipe;
-use crate::transcoder::Outcome;
-use crate::transcoder::Pixel;
+use crate::transcoder::operation::Outcome;
+use crate::transcoder::operation::Pixel;
 
 /// Shared CLI options for direct, single-recipe commands.
 #[derive(Debug)]
