@@ -14,7 +14,7 @@ use bpaf::OptionParser;
 use bpaf::Parser;
 use bpaf::construct;
 use bpaf::positional;
-use rootcause::prelude::ResultExt as _;
+use eros::Context as _;
 use tracing::debug;
 
 use super::applet::Applet;
@@ -86,32 +86,29 @@ fn cli() -> OptionParser<CompletionArgs> {
 }
 
 fn entry(args: &[OsString]) -> ExitCode {
-    invoke(&cli(), NAME, args, |parsed| {
-        run(&parsed).map(|()| ExitCode::SUCCESS)
-    })
+    invoke(&cli(), NAME, args, |parsed| run(&parsed))
 }
 
-fn run(args: &CompletionArgs) -> rootcause::Result<()> {
+fn run(args: &CompletionArgs) -> eros::Result<ExitCode> {
     let exe = std::env::current_exe()
         .context("Unable to resolve current executable")?;
 
     let flag = format!("--bpaf-complete-style-{}", args.shell.as_str());
 
     if let Some(name) = args.applet.as_deref() {
-        let applet = find_applet(name).ok_or_else(|| {
-            rootcause::report!("unknown applet '{name}'")
-        })?;
-        return generate_completion(&exe, &flag, args.shell, applet);
-    }
-
-    for (index, applet) in applets().enumerate() {
-        if index > 0 {
-            println!();
-        }
-        println!("# completion for: {}", applet.name());
+        let applet = find_applet(name)
+            .ok_or_else(|| eros::error!("unknown applet '{name}'"))?;
         generate_completion(&exe, &flag, args.shell, applet)?;
+    } else {
+        for (index, applet) in applets().enumerate() {
+            if index > 0 {
+                println!();
+            }
+            println!("# completion for: {}", applet.name());
+            generate_completion(&exe, &flag, args.shell, applet)?;
+        }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn generate_completion(
@@ -119,7 +116,7 @@ fn generate_completion(
     flag: &str,
     shell: Shell,
     applet: &Applet,
-) -> rootcause::Result<()> {
+) -> eros::Result<()> {
     let name = applet.name();
     debug!(applet = name, shell = %shell, "generating completion");
     let output = Command::new(exe)
@@ -128,14 +125,12 @@ fn generate_completion(
         .arg(flag)
         .output()
         .context("Unable to execute self for completion generation")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        rootcause::bail!(
-            "completion generation failed for '{name}' with status {}\n{}",
-            output.status,
-            stderr.trim()
-        );
-    }
+    eros::ensure!(
+        output.status.success(),
+        "completion generation failed for '{name}' with status {}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
     let script = String::from_utf8(output.stdout)
         .context("Completion output was not valid UTF-8")?;
     // bpaf scripts are already newline-terminated; `println!` would double them.

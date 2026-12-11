@@ -13,14 +13,12 @@ use std::process::ExitCode;
 use bpaf::OptionParser;
 use bpaf::Parser as _;
 use bpaf::positional;
+use eros::Context as _;
 use ino_color::cprint;
 use ino_color::fg;
 use ino_color::style;
 use ino_path::PathExt as _;
 use ino_path::is_executable::IsExecutable as _;
-use rootcause::bail;
-use rootcause::prelude::ResultExt as _;
-use rootcause::report;
 use tracing::debug;
 use tracing::instrument;
 use tracing::trace;
@@ -42,37 +40,33 @@ fn cli() -> OptionParser<String> {
 }
 
 fn entry(args: &[OsString]) -> ExitCode {
-    invoke(&cli(), NAME, args, |program| {
-        run(&program).map(|()| ExitCode::SUCCESS)
-    })
+    invoke(&cli(), NAME, args, |program| run(&program))
 }
 
 #[instrument]
-fn run(program: &str) -> rootcause::Result<()> {
+fn run(program: &str) -> eros::Result<ExitCode> {
     let starter = if program.contains('/') {
         AbsolutePath::resolve(Path::new(program))?
     } else {
-        let hit = find_in_path(program)
-            .ok_or_else(|| report!(r#"Program "{program}" not found"#))?;
+        let hit = find_in_path(program).ok_or_else(|| {
+            eros::error!(r#"Program "{program}" not found"#)
+        })?;
         AbsolutePath::resolve(&hit)?
     };
     debug!(?starter);
 
     // A dangling symlink is a legitimate chain, but a start path that
     // does not exist at all is a typo.
-    if !starter
-        .as_ref()
-        .try_exists_no_traverse()
-        .context("Unable to inspect the start path")?
-    {
-        bail!(r#"Path "{starter}" does not exist"#);
-    }
+    eros::ensure!(
+        starter.as_ref().try_exists_no_traverse()?,
+        r#"Path "{starter}" does not exist"#,
+    );
 
     for hop in SymlinkAncestor::new(starter) {
         explain_path(hop?);
     }
 
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Finds the first executable named `program` in `$PATH`.
@@ -97,7 +91,7 @@ fn find_in_path(program: &str) -> Option<PathBuf> {
 struct AbsolutePath(PathBuf);
 
 impl AbsolutePath {
-    fn resolve(path: &Path) -> rootcause::Result<Self> {
+    fn resolve(path: &Path) -> eros::Result<Self> {
         let absolute = if path.is_absolute() {
             path.to_owned()
         } else {
@@ -116,11 +110,10 @@ impl AbsolutePath {
             )]
             let parent_dir =
                 self.0.parent().expect("symlink path always has a parent");
-            let joined = match std::fs::canonicalize(parent_dir) {
+            let joined = match fs_err::canonicalize(parent_dir) {
                 Ok(real_parent) => real_parent.join(target),
                 Err(err) => {
                     trace!(
-                        ?parent_dir,
                         %err,
                         "Failed to resolve the parent directory, \
                          joining lexically"
@@ -140,7 +133,7 @@ impl AbsolutePath {
     }
 
     fn read_link(&self) -> std::io::Result<PathBuf> {
-        self.0.read_link()
+        fs_err::read_link(&self.0)
     }
 }
 
@@ -174,7 +167,7 @@ impl SymlinkAncestor {
 }
 
 impl Iterator for SymlinkAncestor {
-    type Item = rootcause::Result<AbsolutePath>;
+    type Item = eros::Result<AbsolutePath>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let _s = tracing::debug_span!("symlink_iter_next").entered();
@@ -184,23 +177,21 @@ impl Iterator for SymlinkAncestor {
 
         if self.visited_paths.contains(&current) {
             debug!("Already visited this path");
-            return Some(Err(report!(
+            return Some(Err(eros::error!(
                 r#"Symlink loop detected, path: "{current}""#
             )));
         }
 
         if current.is_symlink() {
             if self.symlink_followed >= MAX_SYMLINK_FOLLOWS {
-                return Some(Err(report!(
+                return Some(Err(eros::error!(
                     "Exceeded the maximum symlink follows allowed"
                 )));
             }
             self.symlink_followed += 1;
 
             debug!("Found new symlink");
-            let errmsg =
-                || format!(r#"Error reading symlink "{current}""#);
-            let target = match current.read_link().context_with(errmsg) {
+            let target = match current.read_link() {
                 Ok(it) => it,
                 Err(err) => return Some(Err(err.into())),
             };
@@ -287,11 +278,11 @@ fn explain_path(path: AbsolutePath) {
 #[expect(clippy::unwrap_used, reason = "Tests")]
 mod test {
     use std::assert_matches;
-    use std::os::unix::fs::symlink;
 
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
     use bpaf::Args;
+    use fs_err::os::unix::fs::symlink;
 
     use super::*;
 
@@ -302,7 +293,7 @@ mod test {
         assert!(matches!(result, Err(bpaf::ParseFailure::Stderr(_))));
     }
 
-    fn walk(start: &Path) -> rootcause::Result<Vec<AbsolutePath>> {
+    fn walk(start: &Path) -> eros::Result<Vec<AbsolutePath>> {
         let starter = AbsolutePath::resolve(start)?;
         SymlinkAncestor::new(starter).collect()
     }
@@ -364,7 +355,7 @@ mod test {
         let expected = vec![
             AbsolutePath::resolve(starter.path()).unwrap(),
             AbsolutePath(
-                std::fs::canonicalize(tmp.child("side").path()).unwrap(),
+                fs_err::canonicalize(tmp.child("side").path()).unwrap(),
             ),
         ];
         assert_eq!(chain, expected);
@@ -380,7 +371,7 @@ mod test {
         let realbin = tmp.child("realbin");
         let real_prog = realbin.child("prog");
         real_prog.write_str("ELF").unwrap();
-        std::fs::set_permissions(
+        fs_err::set_permissions(
             real_prog.path(),
             std::fs::Permissions::from_mode(0o755),
         )

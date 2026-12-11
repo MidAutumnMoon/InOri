@@ -30,9 +30,10 @@ pub fn collect_images(
     if formats.is_empty() {
         bail!("image formats cannot be empty");
     }
-    let workspace = workspace.canonicalize().context_with(|| {
-        format!("resolve workspace {}", workspace.display())
-    })?;
+    let workspace =
+        fs_err::canonicalize(workspace).context_with(|| {
+            format!("resolve workspace {}", workspace.display())
+        })?;
     if !workspace.is_dir() {
         bail!("workspace is not a directory");
     }
@@ -95,7 +96,7 @@ pub fn selected_image(
     } else {
         workspace.join(selected)
     };
-    let path = path.canonicalize().context_with(|| {
+    let path = fs_err::canonicalize(&path).context_with(|| {
         format!("resolve selected image {}", path.display())
     })?;
     if !path.is_file() {

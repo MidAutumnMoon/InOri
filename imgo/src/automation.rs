@@ -192,7 +192,7 @@ fn complete_paths(
     };
     let scan = if parent.is_empty() { "." } else { &parent };
     let mut candidates = Vec::new();
-    let Ok(entries) = std::fs::read_dir(scan) else {
+    let Ok(entries) = fs_err::read_dir(scan) else {
         return candidates;
     };
     for entry in entries.flatten() {
@@ -323,8 +323,8 @@ struct ReviewManifest {
 /// Returns an error for invalid paths, image decode or candidate encode
 /// failures, unsafe/existing managed outputs, or serialization errors.
 pub fn create_plan(options: &PlanOpts) -> rootcause::Result<PathBuf> {
-    let workspace =
-        options.workspace.canonicalize().context_with(|| {
+    let workspace = fs_err::canonicalize(&options.workspace)
+        .context_with(|| {
             format!("resolve workspace {}", options.workspace.display())
         })?;
     if !workspace.is_dir() {
@@ -400,7 +400,7 @@ pub fn create_plan(options: &PlanOpts) -> rootcause::Result<PathBuf> {
 
     let parent =
         review_directory.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent).context_with(|| {
+    fs_err::create_dir_all(parent).context_with(|| {
         format!("create review parent {}", parent.display())
     })?;
     let staging = Builder::new()
@@ -415,14 +415,14 @@ pub fn create_plan(options: &PlanOpts) -> rootcause::Result<PathBuf> {
 
     let staged_path = staging.keep();
     if review_directory.exists() {
-        std::fs::remove_dir_all(&review_directory).context_with(|| {
+        fs_err::remove_dir_all(&review_directory).context_with(|| {
             format!(
                 "replace managed review directory {}",
                 review_directory.display()
             )
         })?;
     }
-    std::fs::rename(&staged_path, &review_directory).context_with(
+    fs_err::rename(&staged_path, &review_directory).context_with(
         || {
             format!(
                 "install staged review {} at {}",
@@ -580,7 +580,7 @@ fn resolve_output_path(path: &Path) -> rootcause::Result<PathBuf> {
         }
     }
     if normalized.exists() {
-        Ok(normalized.canonicalize().context_with(|| {
+        Ok(fs_err::canonicalize(&normalized).context_with(|| {
             format!("resolve review output {}", normalized.display())
         })?)
     } else {
@@ -590,7 +590,7 @@ fn resolve_output_path(path: &Path) -> rootcause::Result<PathBuf> {
 
 fn read_review_manifest(root: &Path) -> rootcause::Result<ReviewManifest> {
     let path = root.join(REVIEW_MANIFEST_NAME);
-    let raw = std::fs::read_to_string(&path).context_with(|| {
+    let raw = fs_err::read_to_string(&path).context_with(|| {
         format!("read review manifest {}", path.display())
     })?;
     let manifest = serde_json::from_str(&raw).context_with(|| {
@@ -629,7 +629,7 @@ fn reviewed_candidate(
     }
     validate_relative_path(&candidate.artifact)?;
     let artifact = root.join(&candidate.artifact);
-    let Ok(metadata) = std::fs::metadata(&artifact) else {
+    let Ok(metadata) = fs_err::metadata(&artifact) else {
         return Ok(None);
     };
     if !metadata.is_file() || metadata.len() != candidate.encoded_bytes {
@@ -707,7 +707,7 @@ fn render_review(
         let directory_name =
             review_group_directory_name(group_index, group, planned);
         let directory = output.join(&directory_name);
-        std::fs::create_dir_all(&directory)?;
+        fs_err::create_dir_all(&directory)?;
 
         let original_file_name = planned
             .path
@@ -715,7 +715,7 @@ fn render_review(
             .and_then(|name| name.to_str())
             .unwrap_or("image");
         let original_name = format!("00-original--{original_file_name}");
-        std::fs::copy(&source, directory.join(&original_name))?;
+        fs_err::copy(&source, directory.join(&original_name))?;
 
         let mut report = String::new();
         writeln!(&mut report, "source: {}", planned.path.display())?;
@@ -762,7 +762,7 @@ fn render_review(
                 };
             let reused = if let Some(previous_artifact) = previous_artifact
             {
-                std::fs::copy(previous_artifact, &artifact_path)?;
+                fs_err::copy(previous_artifact, &artifact_path)?;
                 true
             } else {
                 let temporary = Builder::new()
@@ -781,7 +781,7 @@ fn render_review(
                     )?;
                     continue;
                 }
-                if std::fs::metadata(temporary.path())?.len() == 0 {
+                if fs_err::metadata(temporary.path())?.len() == 0 {
                     bail!(
                         "candidate recipe {name} produced an empty output"
                     );
@@ -798,7 +798,7 @@ fn render_review(
                 false
             };
 
-            let metadata = std::fs::metadata(&artifact_path)?;
+            let metadata = fs_err::metadata(&artifact_path)?;
             let modified =
                 metadata.modified()?.duration_since(UNIX_EPOCH)?;
             let artifact =
@@ -826,7 +826,7 @@ fn render_review(
                 metadata.len()
             )?;
         }
-        std::fs::write(directory.join("review.txt"), report)?;
+        fs_err::write(directory.join("review.txt"), report)?;
     }
     Ok(ReviewManifest {
         version: REVIEW_VERSION,
@@ -861,7 +861,7 @@ where
     T: Serialize,
 {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)?;
+    fs_err::create_dir_all(parent)?;
     let mut temporary =
         Builder::new().prefix(".imgo-json-").tempfile_in(parent)?;
     serde_json::to_writer_pretty(temporary.as_file_mut(), value)?;
@@ -963,7 +963,7 @@ impl Plan {
     }
 
     fn read(path: &Path) -> rootcause::Result<Self> {
-        let raw = std::fs::read_to_string(path)
+        let raw = fs_err::read_to_string(path)
             .context_with(|| format!("read plan {}", path.display()))?;
         let plan = serde_json::from_str(&raw)
             .context_with(|| format!("parse plan {}", path.display()))?;
@@ -1160,7 +1160,7 @@ impl PlannedFile {
         path: PathBuf,
         absolute: &Path,
     ) -> rootcause::Result<Self> {
-        let metadata = std::fs::metadata(absolute)?;
+        let metadata = fs_err::metadata(absolute)?;
         let modified = metadata.modified()?.duration_since(UNIX_EPOCH)?;
         Ok(Self {
             path,
@@ -1171,7 +1171,7 @@ impl PlannedFile {
     }
 
     fn matches_metadata(&self, path: &Path) -> rootcause::Result<bool> {
-        let Ok(metadata) = std::fs::metadata(path) else {
+        let Ok(metadata) = fs_err::metadata(path) else {
             return Ok(false);
         };
         if !metadata.is_file() || metadata.len() != self.bytes {
@@ -1908,7 +1908,7 @@ mod tests {
 
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("image.png");
-        std::fs::write(&path, b"pixels")?;
+        fs_err::write(&path, b"pixels")?;
         let metadata =
             PlannedFile::from_path(PathBuf::from("image.png"), &path)?;
         assert!(metadata.modified_unix_seconds < JS_MAX_SAFE_INTEGER);
@@ -2020,18 +2020,18 @@ mod tests {
         let artifact_relative =
             PathBuf::from("001--group--page/01-selected--safe.avif");
         let artifact = review.join(&artifact_relative);
-        std::fs::create_dir_all(
+        fs_err::create_dir_all(
             artifact.parent().context("artifact parent")?,
         )?;
-        std::fs::write(&artifact, b"encoded")?;
+        fs_err::write(&artifact, b"encoded")?;
         let source_path = directory.path().join("page.png");
-        std::fs::write(&source_path, b"source")?;
+        fs_err::write(&source_path, b"source")?;
         let planned = PlannedFile::from_path(
             PathBuf::from("page.png"),
             &source_path,
         )?;
         let recipe = Recipe::single(Step::Avif(Avif::default()));
-        let metadata = std::fs::metadata(&artifact)?;
+        let metadata = fs_err::metadata(&artifact)?;
         let modified = metadata.modified()?.duration_since(UNIX_EPOCH)?;
         let manifest = ReviewManifest {
             version: REVIEW_VERSION,
@@ -2094,7 +2094,7 @@ mod tests {
     fn unmanaged_review_requires_force() -> rootcause::Result<()> {
         let directory = tempfile::tempdir()?;
         let output = directory.path().join(REVIEW_DIR_NAME);
-        std::fs::create_dir_all(&output)?;
+        fs_err::create_dir_all(&output)?;
 
         validate_review_target(&output, directory.path(), false)
             .unwrap_err();
@@ -2114,10 +2114,10 @@ mod tests {
     fn completes_json_plans_and_directories() -> rootcause::Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
-        std::fs::write(root.join("imgo-plan.json"), "{}")?;
-        std::fs::write(root.join("notes.txt"), "text")?;
-        std::fs::write(root.join(".imgo-review.json"), "{}")?;
-        std::fs::create_dir_all(root.join("nested"))?;
+        fs_err::write(root.join("imgo-plan.json"), "{}")?;
+        fs_err::write(root.join("notes.txt"), "text")?;
+        fs_err::write(root.join(".imgo-review.json"), "{}")?;
+        fs_err::create_dir_all(root.join("nested"))?;
         let prefix = format!("{}/", root.display());
 
         assert_eq!(
@@ -2149,8 +2149,8 @@ mod tests {
     -> rootcause::Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
-        std::fs::write(root.join("imgo-plan.json"), "{}")?;
-        std::fs::create_dir_all(root.join("nested"))?;
+        fs_err::write(root.join("imgo-plan.json"), "{}")?;
+        fs_err::create_dir_all(root.join("nested"))?;
         let prefix = format!("{}/", root.display());
 
         assert_eq!(

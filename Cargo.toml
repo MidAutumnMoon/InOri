@@ -27,6 +27,8 @@ ino_path = { path = "./crates/ino_path" }
 # Shared dependencies (InOri + Noah)
 assert_fs = "1"
 bpaf = { version = "0.9", features = [ "dull-color", "autocomplete" ] }
+eros = { version = "0.8", default-features = false, features = [ "context" ] }
+fs-err = "3"
 image = {
     version = "0.25",
     default-features = false,

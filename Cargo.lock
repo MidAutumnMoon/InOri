@@ -248,13 +248,14 @@ version = "9.0.0"
 dependencies = [
  "assert_fs",
  "bpaf",
+ "eros",
+ "fs-err",
  "gix-discover",
  "ino_color",
  "ino_path",
  "ino_tracing",
  "path-clean",
  "qrcode",
- "rootcause",
  "tracing",
  "uuid",
 ]
@@ -294,6 +295,26 @@ name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
+
+[[package]]
+name = "eros"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "793a046ee72b724bb63d880d3e14598711e036a27d6a78a858bef8a52d495fc0"
+dependencies = [
+ "eros-macros",
+]
+
+[[package]]
+name = "eros-macros"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e0cd13457e91a0ca28420e594d5c77dd0fc1bf0de000acf225c374ad058477a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "errno"
@@ -345,6 +366,15 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
+]
+
+[[package]]
+name = "fs-err"
+version = "3.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5c95b673b8f6f7235229ae11c5642d81b04c2e64c1e2fb417bc0cf73ca45f29"
+dependencies = [
+ "autocfg",
 ]
 
 [[package]]
@@ -707,6 +737,7 @@ name = "imgo"
 version = "0.1.0"
 dependencies = [
  "bpaf",
+ "fs-err",
  "image",
  "indicatif",
  "ino_color",
@@ -760,6 +791,7 @@ version = "0.1.0"
 dependencies = [
  "assert2",
  "assert_fs",
+ "fs-err",
  "rustix",
  "tap",
  "thiserror",
@@ -1250,6 +1282,7 @@ version = "2.2.0"
 dependencies = [
  "assert_fs",
  "bpaf",
+ "fs-err",
  "hex",
  "indicatif",
  "ino_color",

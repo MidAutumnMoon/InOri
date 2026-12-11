@@ -28,9 +28,7 @@ pub fn decrypt(
         bail!("light mode only supports PNG, got {:?}", asset.kind());
     }
 
-    let mut content = std::fs::read(asset.path()).context_with(|| {
-        format!("failed to read {}", asset.path().display())
-    })?;
+    let mut content = fs_err::read(asset.path())?;
 
     if content.len() < RPG_HEADER_LEN + ENCRYPTED_PART_LEN {
         bail!("Insufficient data to decode");
@@ -67,9 +65,7 @@ pub fn decrypt(
 
     let target = asset.decrypted_path();
 
-    std::fs::write(&target, content).context_with(|| {
-        format!("failed to write {}", target.display())
-    })?;
+    fs_err::write(&target, content)?;
 
     Ok(())
 }

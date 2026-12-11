@@ -91,11 +91,7 @@ fn main() -> Result<()> {
     if !root.is_dir() {
         bail!("{} is not a directory", root.display());
     }
-    let has_locales = root
-        .join("locales")
-        .try_exists()
-        .context("Failed to check for the locales entry")?;
-    if !has_locales {
+    if !fs_err::exists(root.join("locales"))? {
         bail!(
             "Game folder doesn't contain necessary files to be recognized \
             as a RPG Maker game. Maybe the directory is wrong, \
@@ -121,7 +117,7 @@ fn main() -> Result<()> {
 
             debug!(?system_json, "read encryption key from System.json");
 
-            let key = std::fs::read_to_string(system_json)?
+            let key = fs_err::read_to_string(system_json)?
                 .pipe_as_ref(key::Key::parse_json)?
                 .context(
                     "System.json does not contain encryption key, \

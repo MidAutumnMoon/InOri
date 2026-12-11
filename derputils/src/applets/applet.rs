@@ -40,21 +40,20 @@ impl Applet {
     }
 }
 
-pub fn invoke<A, F>(
+pub fn invoke<A>(
     parser: &OptionParser<A>,
     name: &str,
     args: &[OsString],
-    effect: F,
+    effect: impl FnOnce(A) -> eros::Result<ExitCode>,
 ) -> ExitCode
 where
     A: 'static,
-    F: FnOnce(A) -> rootcause::Result<ExitCode>,
 {
     match parser.run_inner(Args::from(args).set_name(name)) {
         Ok(invocation) => match effect(invocation) {
             Ok(exit_code) => exit_code,
-            Err(report) => {
-                eprintln!("{report}");
+            Err(error) => {
+                eprintln!("{error:#?}");
                 ExitCode::FAILURE
             }
         },

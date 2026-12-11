@@ -10,8 +10,8 @@ use std::process::ExitCode;
 
 use bpaf::OptionParser;
 use bpaf::Parser as _;
+use eros::Context as _;
 use gix_discover::upwards;
-use rootcause::prelude::ResultExt as _;
 use tracing::debug;
 use tracing::instrument;
 use tracing::trace;
@@ -34,7 +34,7 @@ fn entry(args: &[OsString]) -> ExitCode {
 }
 
 #[instrument]
-fn run() -> rootcause::Result<ExitCode> {
+fn run() -> eros::Result<ExitCode> {
     let cwd = current_dir().context("Failed to get CWD")?;
 
     // Heuristics run cheapest-first: pure path comparison before parent
@@ -56,7 +56,7 @@ fn run() -> rootcause::Result<ExitCode> {
 
 /// Writes `toplevel` to stdout as raw bytes. Callers consume the output
 /// as a path, and `Display` would lossily replace non-UTF-8 path bytes.
-fn print_toplevel(toplevel: &Path) -> rootcause::Result<()> {
+fn print_toplevel(toplevel: &Path) -> eros::Result<()> {
     use std::io::Write as _;
     use std::io::stdout;
 
@@ -74,7 +74,7 @@ enum Decision {
 }
 
 /// `None` means the heuristic does not apply, deferring to the next one.
-type HeuristicResult = rootcause::Result<Option<Decision>>;
+type HeuristicResult = eros::Result<Option<Decision>>;
 
 #[instrument]
 fn heuristic_nix_store(cwd: &Path) -> HeuristicResult {

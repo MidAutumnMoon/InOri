@@ -5,11 +5,11 @@
     reason = "Tests"
 )]
 
-use std::os::unix::fs::symlink;
 use std::process::Command;
 
 use assert_fs::TempDir;
 use assert_fs::prelude::*;
+use fs_err::os::unix::fs::symlink;
 
 fn via_symlink(name: &str, args: &[&str]) -> std::process::Output {
     let tmp = TempDir::new().unwrap();

@@ -10,6 +10,7 @@ rust-version.workspace = true
 [lib]
 
 [dependencies]
+fs-err.workspace = true
 rustix.workspace = true
 tap.workspace = true
 thiserror.workspace = true

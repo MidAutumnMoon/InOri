@@ -18,7 +18,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn fixture_bytes(name: &str) -> Vec<u8> {
-    std::fs::read(fixture(name)).unwrap()
+    fs_err::read(fixture(name)).unwrap()
 }
 
 enum Version {
@@ -51,8 +51,8 @@ impl Layout {
     fn setup_system_json(&self) {
         let dir = self.base_dir();
         let path = dir.join("data/System.json");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, include_str!("./fixture/System.json"))
+        fs_err::create_dir_all(path.parent().unwrap()).unwrap();
+        fs_err::write(&path, include_str!("./fixture/System.json"))
             .unwrap();
     }
 
@@ -73,12 +73,12 @@ impl Layout {
 
         for (child, src_name) in mapping {
             let path = dir.join(child);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, fixture_bytes(src_name)).unwrap();
+            fs_err::create_dir_all(path.parent().unwrap()).unwrap();
+            fs_err::write(&path, fixture_bytes(src_name)).unwrap();
         }
 
         // Non-RPG-Maker file — tool must ignore it
-        std::fs::write(dir.join("junk-to-be-ignored"), b"").unwrap();
+        fs_err::write(dir.join("junk-to-be-ignored"), b"").unwrap();
     }
 
     fn decrypted_png_path(&self) -> PathBuf {
@@ -103,7 +103,7 @@ impl Layout {
 }
 
 fn assert_file_matches(path: &std::path::Path, expected: &[u8]) {
-    let actual = std::fs::read(path).unwrap_or_else(|err| {
+    let actual = fs_err::read(path).unwrap_or_else(|err| {
         panic!("expected file {} to exist: {err}", path.display())
     });
     assert_eq!(
@@ -116,7 +116,7 @@ fn assert_file_matches(path: &std::path::Path, expected: &[u8]) {
 
 fn assert_file_not_exists(path: &std::path::Path) {
     assert!(
-        !path.try_exists().unwrap(),
+        !fs_err::exists(path).unwrap(),
         "file should not exist: {}",
         path.display()
     );
@@ -155,7 +155,7 @@ fn check_full_decrypt(version: Version) {
         &fixture_bytes("Castle1.ogg"),
     );
     // Junk file should still exist
-    assert!(layout.junk_path().try_exists().unwrap());
+    assert!(fs_err::exists(layout.junk_path()).unwrap());
 }
 
 fn check_light_decrypt(version: Version) {
@@ -178,7 +178,7 @@ fn check_light_decrypt(version: Version) {
     );
     assert_file_not_exists(&layout.decrypted_ogg_path());
     // Junk file should still exist
-    assert!(layout.junk_path().try_exists().unwrap());
+    assert!(fs_err::exists(layout.junk_path()).unwrap());
 }
 
 #[test]

@@ -11,6 +11,7 @@ rust-version.workspace = true
 
 [dependencies]
 bpaf.workspace = true
+fs-err.workspace = true
 image = { workspace = true }
 indicatif = "0.18.3"
 ino_color.workspace = true

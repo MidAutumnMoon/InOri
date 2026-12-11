@@ -11,6 +11,7 @@ repository.workspace = true
 
 [dependencies]
 bpaf.workspace = true
+fs-err.workspace = true
 hex = "0.4.3"
 indicatif.workspace = true
 ino_color.workspace = true

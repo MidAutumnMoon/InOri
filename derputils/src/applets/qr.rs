@@ -8,7 +8,7 @@ use bpaf::OptionParser;
 use bpaf::Parser;
 use bpaf::construct;
 use bpaf::short;
-use rootcause::prelude::ResultExt as _;
+use eros::Context as _;
 use tracing::debug;
 
 use super::applet::Applet;
@@ -43,12 +43,10 @@ fn cli() -> OptionParser<Source> {
 }
 
 fn entry(args: &[OsString]) -> ExitCode {
-    invoke(&cli(), NAME, args, |source| {
-        run(source).map(|()| ExitCode::SUCCESS)
-    })
+    invoke(&cli(), NAME, args, run)
 }
 
-fn run(source: Source) -> rootcause::Result<()> {
+fn run(source: Source) -> eros::Result<ExitCode> {
     debug!("read data for QR code");
     let data = match source {
         Source::Clipboard => read_clipboard()?,
@@ -67,29 +65,27 @@ fn run(source: Source) -> rootcause::Result<()> {
     open_viewer(&svg_path)?;
 
     eprintln!("QR code opened: {}", svg_path.display());
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Reads the clipboard via `wl-paste`, so this works only under Wayland.
-fn read_clipboard() -> rootcause::Result<String> {
+fn read_clipboard() -> eros::Result<String> {
     debug!("data source is clipboard");
     let output = Command::new("wl-paste")
         .arg("--no-newline")
         .output()
         .context("Unable to execute wl-paste")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        rootcause::bail!(
-            "wl-paste exited with {}: {}",
-            output.status,
-            stderr.trim()
-        );
-    }
+    eros::ensure!(
+        output.status.success(),
+        "wl-paste exited with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
     Ok(String::from_utf8(output.stdout)
         .context("Clipboard content is not valid UTF-8")?)
 }
 
-fn read_stdin() -> rootcause::Result<String> {
+fn read_stdin() -> eros::Result<String> {
     use std::io::read_to_string;
     use std::io::stdin;
     debug!("data source is stdin");
@@ -98,7 +94,7 @@ fn read_stdin() -> rootcause::Result<String> {
         .context("Unable to read from stdin")?)
 }
 
-fn render_svg(data: &str) -> rootcause::Result<String> {
+fn render_svg(data: &str) -> eros::Result<String> {
     use qrcode::QrCode;
     use qrcode::render::svg;
     let code =
@@ -113,22 +109,19 @@ fn render_svg(data: &str) -> rootcause::Result<String> {
 
 /// Temp files are intentionally left behind. `UUIDv7` names avoid
 /// collisions and sort nicely.
-fn write_tempfile(svg: &str) -> rootcause::Result<PathBuf> {
+fn write_tempfile(svg: &str) -> eros::Result<PathBuf> {
     let filename = format!("{NAME}:{}.svg", uuid::Uuid::now_v7());
     let path = std::env::temp_dir().join(filename);
-    std::fs::write(&path, svg)
-        .context("Unable to write the QR code SVG")?;
+    fs_err::write(&path, svg)?;
     Ok(path)
 }
 
-fn open_viewer(svg_path: &Path) -> rootcause::Result<()> {
+fn open_viewer(svg_path: &Path) -> eros::Result<()> {
     let status = Command::new("xdg-open")
         .arg(svg_path)
         .status()
         .context("Unable to execute xdg-open")?;
-    if !status.success() {
-        rootcause::bail!("xdg-open exited with {status}");
-    }
+    eros::ensure!(status.success(), "xdg-open exited with {status}");
     Ok(())
 }
 

@@ -2,9 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::fs::OpenOptions;
-use std::fs::create_dir_all;
-use std::fs::rename;
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::path::PathBuf;
@@ -15,6 +12,7 @@ use bpaf::Parser;
 use bpaf::construct;
 use bpaf::long;
 use bpaf::positional;
+use fs_err::OpenOptions;
 use indicatif::ProgressBar;
 use indicatif::ProgressStyle;
 use ino_color::ceprintln;
@@ -157,7 +155,7 @@ pub fn run_jobs(
             format!("validate recipe for {}", job.image.path.display())
         })?;
         if let Some(reviewed) = &job.reviewed_output {
-            if !std::fs::metadata(reviewed).is_ok_and(|metadata| {
+            if !fs_err::metadata(reviewed).is_ok_and(|metadata| {
                 metadata.is_file() && metadata.len() > 0
             }) {
                 bail!(
@@ -182,7 +180,7 @@ pub fn run_jobs(
         |job| job.recipe.validate_for(job.image.format),
         |job, input, output| {
             if let Some(reviewed) = &job.reviewed_output {
-                std::fs::copy(reviewed, output).context_with(|| {
+                fs_err::copy(reviewed, output).context_with(|| {
                     format!("reuse reviewed output {}", reviewed.display())
                 })?;
                 return Ok(Outcome::Produced(vec![format!(
@@ -285,9 +283,10 @@ fn collect_for(
         std::env::current_dir,
         Ok::<PathBuf, std::io::Error>,
     )?;
-    let workspace = workspace.canonicalize().context_with(|| {
-        format!("resolve workspace {}", workspace.display())
-    })?;
+    let workspace =
+        fs_err::canonicalize(&workspace).context_with(|| {
+            format!("resolve workspace {}", workspace.display())
+        })?;
 
     let mut images = if let Some(selections) = &shared.manual_selection {
         let mut selected = Vec::new();
@@ -506,7 +505,7 @@ fn prepare_state(
     if same_path {
         return match (source_exists, backup_exists) {
             (true, true) => {
-                if std::fs::metadata(source)?.len() == 0 {
+                if fs_err::metadata(source)?.len() == 0 {
                     bail!(
                         "completed output is empty: {}",
                         source.display()
@@ -540,7 +539,7 @@ fn prepare_state(
             source_commit: SourceCommit::MoveToBackup(backup),
         })),
         (false, true, true) => {
-            if std::fs::metadata(&destination)?.len() == 0 {
+            if fs_err::metadata(&destination)?.len() == 0 {
                 bail!(
                     "completed output is empty: {}",
                     destination.display()
@@ -605,15 +604,15 @@ fn process_one(
         Outcome::Skipped(reason) => return Ok(Outcome::Skipped(reason)),
         Outcome::Produced(warnings) => warnings,
     };
-    let metadata = std::fs::metadata(temporary.path())?;
+    let metadata = fs_err::metadata(temporary.path())?;
     if metadata.len() == 0 {
         bail!(
             "encoder produced an empty output for {}",
             image.path.display()
         );
     }
-    let source_permissions = std::fs::metadata(&input)?.permissions();
-    std::fs::set_permissions(temporary.path(), source_permissions)?;
+    let source_permissions = fs_err::metadata(&input)?.permissions();
+    fs_err::set_permissions(temporary.path(), source_permissions)?;
     // External tools may replace the path's inode. Reopen the encoded path
     // rather than syncing NamedTempFile's original descriptor.
     OpenOptions::new()
@@ -630,16 +629,9 @@ fn process_one(
 
     if let SourceCommit::MoveToBackup(backup) = source_commit {
         if let Some(backup_parent) = backup.parent() {
-            create_dir_all(backup_parent).context_with(|| {
-                format!(
-                    "create backup directory {}",
-                    backup_parent.display()
-                )
-            })?;
+            fs_err::create_dir_all(backup_parent)?;
         }
-        rename(&input, &backup).context_with(|| {
-            format!("move {} to {}", input.display(), backup.display())
-        })?;
+        fs_err::rename(&input, &backup)?;
         debug!(path = %backup.display(), "source backed up");
     }
 
@@ -680,7 +672,7 @@ mod tests {
         let temporary = tempfile::tempdir()?;
         let workspace = temporary.path();
         let source = workspace.join("page.png");
-        std::fs::write(&source, b"original")?;
+        fs_err::write(&source, b"original")?;
         let image = Image {
             path: source.clone(),
             format: ImageFormat::PNG,
@@ -697,7 +689,7 @@ mod tests {
             |_, input, output| {
                 assert_eq!(input, source);
                 calls.fetch_add(1, Ordering::Relaxed);
-                std::fs::write(output, b"encoded")?;
+                fs_err::write(output, b"encoded")?;
                 Ok(Outcome::produced())
             },
         )?;
@@ -712,13 +704,10 @@ mod tests {
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert!(!source.exists());
         assert_eq!(
-            std::fs::read(workspace.join(".backup/page.png"))?,
+            fs_err::read(workspace.join(".backup/page.png"))?,
             b"original"
         );
-        assert_eq!(
-            std::fs::read(workspace.join("page.avif"))?,
-            b"encoded"
-        );
+        assert_eq!(fs_err::read(workspace.join("page.avif"))?, b"encoded");
 
         let resumed_summary = orchestrate(
             workspace,
@@ -745,8 +734,8 @@ mod tests {
         let workspace = temporary.path();
         let failed = workspace.join("a.png");
         let successful = workspace.join("b.png");
-        std::fs::write(&failed, b"a")?;
-        std::fs::write(&successful, b"b")?;
+        fs_err::write(&failed, b"a")?;
+        fs_err::write(&successful, b"b")?;
         let images = [&failed, &successful]
             .into_iter()
             .map(|path| Image {
@@ -766,7 +755,7 @@ mod tests {
                 if image.path == failed {
                     rootcause::bail!("deliberate failure");
                 }
-                std::fs::write(output, b"encoded")?;
+                fs_err::write(output, b"encoded")?;
                 Ok(Outcome::produced())
             },
         );
@@ -775,7 +764,7 @@ mod tests {
         assert!(!workspace.join(".backup/a.png").exists());
         assert!(!successful.exists());
         assert!(workspace.join(".backup/b.png").exists());
-        assert_eq!(std::fs::read(workspace.join("b.avif"))?, b"encoded");
+        assert_eq!(fs_err::read(workspace.join("b.avif"))?, b"encoded");
         Ok(())
     }
 
@@ -784,7 +773,7 @@ mod tests {
         let temporary = tempfile::tempdir()?;
         let workspace = temporary.path();
         let source = workspace.join("page.png");
-        std::fs::write(&source, b"original")?;
+        fs_err::write(&source, b"original")?;
         let image = Image {
             path: source.clone(),
             format: ImageFormat::PNG,
@@ -803,7 +792,7 @@ mod tests {
         )?;
 
         assert_eq!(summary.skipped, 1);
-        assert_eq!(std::fs::read(&source)?, b"original");
+        assert_eq!(fs_err::read(&source)?, b"original");
         assert!(!workspace.join(".backup").exists());
         assert!(!workspace.join("page.avif").exists());
         Ok(())
@@ -818,7 +807,7 @@ mod tests {
         let workspace = temporary.path();
         let source = workspace.join("page.png");
         let reviewed = workspace.join("reviewed.png");
-        std::fs::write(&reviewed, b"reviewed bytes")?;
+        fs_err::write(&reviewed, b"reviewed bytes")?;
         image::RgbaImage::from_pixel(
             16,
             16,
@@ -843,7 +832,7 @@ mod tests {
         )?;
 
         assert_eq!(summary.processed, 1);
-        assert_eq!(std::fs::read(&source)?, b"reviewed bytes");
+        assert_eq!(fs_err::read(&source)?, b"reviewed bytes");
         Ok(())
     }
 
@@ -854,8 +843,8 @@ mod tests {
         let workspace = temporary.path();
         let source = workspace.join("page.png");
         let reviewed = workspace.join("reviewed.avif");
-        std::fs::write(&source, b"original")?;
-        std::fs::write(&reviewed, b"reviewed encoded bytes")?;
+        fs_err::write(&source, b"original")?;
+        fs_err::write(&reviewed, b"reviewed encoded bytes")?;
 
         let summary = run_jobs(
             workspace,
@@ -875,12 +864,12 @@ mod tests {
 
         assert_eq!(summary.processed, 1);
         assert_eq!(
-            std::fs::read(workspace.join("page.avif"))?,
+            fs_err::read(workspace.join("page.avif"))?,
             b"reviewed encoded bytes"
         );
         assert!(!source.exists());
         assert_eq!(
-            std::fs::read(workspace.join(".backup/page.png"))?,
+            fs_err::read(workspace.join(".backup/page.png"))?,
             b"original"
         );
         Ok(())

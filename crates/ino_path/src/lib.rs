@@ -22,7 +22,7 @@ pub trait PathExt {
     /// # Errors
     ///
     /// Returns `Ok(false)` when the path does not exist; propagates
-    /// other errors from [`Path::symlink_metadata`].
+    /// other errors from [`fs_err::symlink_metadata`].
     fn try_exists_no_traverse(&self) -> io::Result<bool>;
 
     /// Like [`Path::is_dir`], but **does not** traverse symlink.
@@ -30,7 +30,7 @@ pub trait PathExt {
     /// # Errors
     ///
     /// Returns `Ok(false)` when the path does not exist; propagates
-    /// other errors from [`Path::symlink_metadata`].
+    /// other errors from [`fs_err::symlink_metadata`].
     fn is_dir_no_traverse(&self) -> IoResult<bool>;
 
     /// Like [`Path::is_absolute`], but returns error if
@@ -45,25 +45,16 @@ pub trait PathExt {
 impl PathExt for Path {
     #[inline]
     fn try_exists_no_traverse(&self) -> io::Result<bool> {
-        match self.symlink_metadata() {
-            Err(err) =>
-            {
-                #[expect(
-                    clippy::wildcard_enum_match_arm,
-                    reason = "io::ErrorKind has many variants; all other errors are propagated as-is"
-                )]
-                match err.kind() {
-                    ErrorKind::NotFound => Ok(false),
-                    _ => Err(err),
-                }
-            }
+        match fs_err::symlink_metadata(self) {
             Ok(_) => Ok(true),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(err),
         }
     }
 
     #[inline]
     fn is_dir_no_traverse(&self) -> IoResult<bool> {
-        match self.symlink_metadata() {
+        match fs_err::symlink_metadata(self) {
             Ok(metadata) => Ok(metadata.is_dir()),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
             Err(err) => Err(err),
@@ -84,13 +75,12 @@ impl PathExt for Path {
 #[expect(clippy::unwrap_used, reason = "Tests")]
 mod test {
 
-    use std::fs::remove_file;
-    use std::os::unix::fs::symlink;
-
     use super::*;
 
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+    use fs_err::os::unix::fs::symlink;
+    use fs_err::remove_file;
 
     macro_rules! make_tempdir {
         () => {{ TempDir::new().expect("Failed to setup tempdir") }};

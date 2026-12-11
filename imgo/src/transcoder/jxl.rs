@@ -76,12 +76,8 @@ impl Operation for Jxl {
         let selected = if self.optimize {
             let expert_path = directory.path().join("expert.jxl");
             encode_expert(input, &expert_path)?;
-            let standard_len = std::fs::metadata(&standard_path)
-                .context("read standard JXL output metadata")?
-                .len();
-            let expert_len = std::fs::metadata(&expert_path)
-                .context("read expert JXL output metadata")?
-                .len();
+            let standard_len = fs_err::metadata(&standard_path)?.len();
+            let expert_len = fs_err::metadata(&expert_path)?.len();
             if expert_len < standard_len {
                 expert_path
             } else {
@@ -91,9 +87,7 @@ impl Operation for Jxl {
             standard_path
         };
 
-        std::fs::copy(&selected, output).context_with(|| {
-            format!("copy selected JXL output to {}", output.display())
-        })?;
+        fs_err::copy(&selected, output)?;
         Ok(Outcome::produced())
     }
 
