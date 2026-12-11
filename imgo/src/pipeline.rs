@@ -12,6 +12,7 @@ use bpaf::Parser;
 use bpaf::construct;
 use bpaf::long;
 use bpaf::positional;
+use eros::Context as _;
 use fs_err::OpenOptions;
 use indicatif::ProgressBar;
 use indicatif::ProgressStyle;
@@ -21,10 +22,6 @@ use ino_color::fg::Red;
 use ino_color::fg::Yellow;
 use rayon::ThreadPoolBuilder;
 use rayon::prelude::*;
-use rootcause::bail;
-use rootcause::option_ext::OptionExt as _;
-use rootcause::prelude::ResultExt as _;
-use rootcause::report_collection::ReportCollection;
 use tempfile::Builder;
 use tracing::debug;
 
@@ -133,6 +130,13 @@ enum SourceCommit {
     MoveToBackup(PathBuf),
 }
 
+#[derive(Debug, Clone, Copy)]
+enum JobStatus {
+    Produced,
+    Skipped,
+    Failed,
+}
+
 /// Run heterogeneous recipe jobs.
 ///
 /// All recipes, tools, paths, and output collisions are checked before the
@@ -141,31 +145,35 @@ enum SourceCommit {
 /// # Errors
 ///
 /// Fails preflight on invalid recipes, missing tools, stale filesystem state,
-/// or output collisions. After execution starts, returns a combined error if
+/// or output collisions. After execution starts, returns an error if
 /// any image failed; successful images remain committed and resumable.
 pub fn run_jobs(
     workspace: &Path,
     jobs: Vec<Job>,
     no_backup: bool,
     parallelism: NonZeroU64,
-) -> rootcause::Result<BatchSummary> {
+) -> eros::Result<BatchSummary> {
     let mut tools = BTreeSet::new();
-    for job in &jobs {
-        job.recipe.validate_for(job.image.format).context_with(|| {
-            format!("validate recipe for {}", job.image.path.display())
-        })?;
+    let mut validated = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        let output_format = job
+            .recipe
+            .validate_for(job.image.format)
+            .with_context(|| {
+                format!("validate recipe for {}", job.image.path.display())
+            })?;
         if let Some(reviewed) = &job.reviewed_output {
-            if !fs_err::metadata(reviewed).is_ok_and(|metadata| {
-                metadata.is_file() && metadata.len() > 0
-            }) {
-                bail!(
-                    "reviewed output is missing or empty: {}",
-                    reviewed.display()
-                );
-            }
+            eros::ensure!(
+                fs_err::metadata(reviewed).is_ok_and(|metadata| {
+                    metadata.is_file() && metadata.len() > 0
+                }),
+                "reviewed output is missing or empty: {}",
+                reviewed.display()
+            );
         } else {
             job.recipe.required_tools(&mut tools);
         }
+        validated.push((job, output_format));
     }
     for tool in tools {
         tool.verify()?;
@@ -173,16 +181,15 @@ pub fn run_jobs(
 
     orchestrate(
         workspace,
-        jobs,
+        validated,
         no_backup,
         parallelism,
-        |job| &job.image,
-        |job| job.recipe.validate_for(job.image.format),
-        |job, input, output| {
+        |(job, _)| &job.image,
+        |(_, output_format)| *output_format,
+        |(job, _), input, output| {
             if let Some(reviewed) = &job.reviewed_output {
-                fs_err::copy(reviewed, output).context_with(|| {
-                    format!("reuse reviewed output {}", reviewed.display())
-                })?;
+                fs_err::copy(reviewed, output)
+                    .context("reuse reviewed output")?;
                 return Ok(Outcome::Produced(vec![format!(
                     "Reused reviewed candidate for {}",
                     job.image.path.display()
@@ -202,10 +209,10 @@ pub fn run_jobs(
 pub fn run_pipeline_recipe(
     shared: &SharedOpts,
     recipe: Recipe,
-) -> rootcause::Result<BatchSummary> {
+) -> eros::Result<BatchSummary> {
     let first = recipe
         .first_input_formats()
-        .context("recipe has no first step")?;
+        .ok_or_else(|| eros::error!("recipe has no first step"))?;
     let (workspace, images) = collect_for(shared, first)?;
     let parallelism = shared.jobs.unwrap_or_else(|| recipe.default_jobs());
     let recipe = Arc::new(recipe);
@@ -230,7 +237,7 @@ pub fn run_pipeline_recipe(
 pub fn run_pipeline_pixel(
     shared: &SharedOpts,
     transcoder: &dyn Pixel,
-) -> rootcause::Result<BatchSummary> {
+) -> eros::Result<BatchSummary> {
     ceprintln!(Yellow, "[Transcoder is {}]", transcoder.id());
     ceprintln!(
         Yellow,
@@ -248,10 +255,10 @@ pub fn run_pipeline_pixel(
         shared.skips_backup(),
         parallelism,
         |image| image,
-        |_| Ok(output_format),
+        |_| output_format,
         |image, input, output| {
             let decoded = image::open(input)
-                .context_with(|| format!("decode {}", input.display()))?;
+                .with_context(|| format!("decode {}", input.display()))?;
             let mut warnings = Vec::new();
             let bits = decoded.color().bits_per_pixel();
             if bits > 32 {
@@ -269,7 +276,7 @@ pub fn run_pipeline_pixel(
             let mut rgba = decoded.to_rgba8();
             transcoder.transform(&mut rgba)?;
             rgba.save(output)
-                .context_with(|| format!("encode {}", output.display()))?;
+                .with_context(|| format!("encode {}", output.display()))?;
             Ok(Outcome::Produced(warnings))
         },
     )
@@ -278,15 +285,13 @@ pub fn run_pipeline_pixel(
 fn collect_for(
     shared: &SharedOpts,
     input_formats: &[ImageFormat],
-) -> rootcause::Result<(PathBuf, Vec<Image>)> {
+) -> eros::Result<(PathBuf, Vec<Image>)> {
     let workspace = shared.workspace.clone().map_or_else(
         std::env::current_dir,
         Ok::<PathBuf, std::io::Error>,
     )?;
     let workspace =
-        fs_err::canonicalize(&workspace).context_with(|| {
-            format!("resolve workspace {}", workspace.display())
-        })?;
+        fs_err::canonicalize(&workspace).context("resolve workspace")?;
 
     let mut images = if let Some(selections) = &shared.manual_selection {
         let mut selected = Vec::new();
@@ -328,13 +333,12 @@ fn orchestrate<T, ImageOf, OutputOf, Execute>(
     image_of: ImageOf,
     output_of: OutputOf,
     execute: Execute,
-) -> rootcause::Result<BatchSummary>
+) -> eros::Result<BatchSummary>
 where
     T: Send + Sync,
     ImageOf: Fn(&T) -> &Image + Send + Sync,
-    OutputOf: Fn(&T) -> rootcause::Result<ImageFormat> + Send + Sync,
-    Execute:
-        Fn(&T, &Path, &Path) -> rootcause::Result<Outcome> + Send + Sync,
+    OutputOf: Fn(&T) -> ImageFormat + Send + Sync,
+    Execute: Fn(&T, &Path, &Path) -> eros::Result<Outcome> + Send + Sync,
 {
     if items.is_empty() {
         ceprintln!(Yellow, "No images to process.");
@@ -366,7 +370,7 @@ where
         .build()
         .context("build image worker pool")?;
 
-    let results = pool.install(|| {
+    let statuses = pool.install(|| {
         work.into_par_iter()
             .map(|(item, pending)| {
                 let image = image_of(&item);
@@ -376,13 +380,14 @@ where
                     &bar,
                     |input, temporary| execute(&item, input, temporary),
                 );
-                match &result {
+                let status = match result {
                     Ok(Outcome::Produced(warnings)) => {
                         for warning in warnings {
                             bar.suspend(|| {
                                 ceprintln!(Yellow, "{warning}");
                             });
                         }
+                        JobStatus::Produced
                     }
                     Ok(Outcome::Skipped(reason)) => {
                         bar.suspend(|| {
@@ -392,49 +397,38 @@ where
                                 image.path.display()
                             );
                         });
+                        JobStatus::Skipped
                     }
                     Err(error) => {
                         bar.suspend(|| {
                             ceprintln!(
                                 Red,
-                                "Failed to process {}: {error}",
+                                "Failed to process {}: {error:#?}",
                                 image.path.display()
                             );
                         });
+                        JobStatus::Failed
                     }
-                }
+                };
                 bar.inc(1);
-                result
+                status
             })
             .collect::<Vec<_>>()
     });
     bar.finish();
 
-    let mut failures = Vec::new();
-    for result in results {
-        match result {
-            Ok(Outcome::Produced(_)) => summary.processed += 1,
-            Ok(Outcome::Skipped(_)) => summary.skipped += 1,
-            Err(error) => failures.push(error),
+    let mut failed = 0_usize;
+    for status in statuses {
+        match status {
+            JobStatus::Produced => summary.processed += 1,
+            JobStatus::Skipped => summary.skipped += 1,
+            JobStatus::Failed => failed += 1,
         }
     }
-    if !failures.is_empty() {
-        let failed = failures.len();
-        let overflow = failed.saturating_sub(10);
-        let shown: ReportCollection =
-            failures.into_iter().take(10).collect();
-        let suffix = if overflow > 0 {
-            format!(" (showing the first 10 of {failed})")
-        } else {
-            String::new()
-        };
-        return Err(shown
-            .context(format!(
-                "{failed} image(s) failed; completed outputs remain \
-                 resumable{suffix}",
-            ))
-            .into());
-    }
+    eros::ensure!(
+        failed == 0,
+        "{failed} image(s) failed; completed outputs remain resumable"
+    );
     Ok(summary)
 }
 
@@ -444,21 +438,21 @@ fn preflight_states<T, ImageOf, OutputOf>(
     no_backup: bool,
     image_of: &ImageOf,
     output_of: &OutputOf,
-) -> rootcause::Result<Vec<PreparedState>>
+) -> eros::Result<Vec<PreparedState>>
 where
     ImageOf: Fn(&T) -> &Image,
-    OutputOf: Fn(&T) -> rootcause::Result<ImageFormat>,
+    OutputOf: Fn(&T) -> ImageFormat,
 {
     let mut destinations: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     let mut states = Vec::with_capacity(items.len());
     for item in items {
         let image = image_of(item);
-        let destination = destination_path(&image.path, output_of(item)?);
+        let destination = destination_path(&image.path, output_of(item));
         if let Some(previous) =
             destinations.insert(destination.clone(), image.path.clone())
             && previous != image.path
         {
-            bail!(
+            eros::bail!(
                 "{} and {} both map to output {}",
                 previous.display(),
                 image.path.display(),
@@ -480,7 +474,7 @@ fn prepare_state(
     image: &Image,
     destination: PathBuf,
     no_backup: bool,
-) -> rootcause::Result<PreparedState> {
+) -> eros::Result<PreparedState> {
     let source = &image.path;
     let backup = backup_path(workspace, source);
     let source_exists = source.is_file();
@@ -489,12 +483,16 @@ fn prepare_state(
     let destination_exists = destination.is_file();
 
     if no_backup {
-        if !source_exists {
-            bail!("source is missing: {}", source.display());
-        }
-        if !same_path && destination_exists {
-            bail!("output already exists: {}", destination.display());
-        }
+        eros::ensure!(
+            source_exists,
+            "source is missing: {}",
+            source.display()
+        );
+        eros::ensure!(
+            same_path || !destination_exists,
+            "output already exists: {}",
+            destination.display()
+        );
         return Ok(PreparedState::Pending(PendingJob {
             input: source.clone(),
             destination,
@@ -505,12 +503,11 @@ fn prepare_state(
     if same_path {
         return match (source_exists, backup_exists) {
             (true, true) => {
-                if fs_err::metadata(source)?.len() == 0 {
-                    bail!(
-                        "completed output is empty: {}",
-                        source.display()
-                    );
-                }
+                eros::ensure!(
+                    fs_err::metadata(source)?.len() > 0,
+                    "completed output is empty: {}",
+                    source.display()
+                );
                 Ok(PreparedState::Complete)
             }
             (true, false) => Ok(PreparedState::Pending(PendingJob {
@@ -524,7 +521,7 @@ fn prepare_state(
                 source_commit: SourceCommit::Keep,
             })),
             (false, false) => {
-                bail!(
+                eros::bail!(
                     "source and backup are missing: {}",
                     source.display()
                 )
@@ -539,12 +536,11 @@ fn prepare_state(
             source_commit: SourceCommit::MoveToBackup(backup),
         })),
         (false, true, true) => {
-            if fs_err::metadata(&destination)?.len() == 0 {
-                bail!(
-                    "completed output is empty: {}",
-                    destination.display()
-                );
-            }
+            eros::ensure!(
+                fs_err::metadata(&destination)?.len() > 0,
+                "completed output is empty: {}",
+                destination.display()
+            );
             Ok(PreparedState::Complete)
         }
         (false, true, false) => Ok(PreparedState::Pending(PendingJob {
@@ -552,21 +548,24 @@ fn prepare_state(
             destination,
             source_commit: SourceCommit::Keep,
         })),
-        (true, _, true) => bail!(
+        (true, _, true) => eros::bail!(
             "refusing to overwrite existing output {} while source {} remains",
             destination.display(),
             source.display()
         ),
-        (true, true, false) => bail!(
+        (true, true, false) => eros::bail!(
             "both source and backup exist for {}; resolve the stale backup first",
             source.display()
         ),
-        (false, false, true) => bail!(
+        (false, false, true) => eros::bail!(
             "output {} exists but neither source nor backup can prove it belongs to the job",
             destination.display()
         ),
         (false, false, false) => {
-            bail!("source and backup are missing: {}", source.display())
+            eros::bail!(
+                "source and backup are missing: {}",
+                source.display()
+            )
         }
     }
 }
@@ -575,8 +574,8 @@ fn process_one(
     image: &Image,
     pending: PendingJob,
     bar: &ProgressBar,
-    execute: impl FnOnce(&Path, &Path) -> rootcause::Result<Outcome>,
-) -> rootcause::Result<Outcome> {
+    execute: impl FnOnce(&Path, &Path) -> eros::Result<Outcome>,
+) -> eros::Result<Outcome> {
     let PendingJob {
         input,
         destination,
@@ -585,9 +584,9 @@ fn process_one(
     bar.suspend(|| {
         ceprintln!(BrightBlue, "Processing: {}", image.path.display());
     });
-    let parent = destination
-        .parent()
-        .context("destination has no parent directory")?;
+    let parent = destination.parent().ok_or_else(|| {
+        eros::error!("destination has no parent directory")
+    })?;
     let suffix = destination
         .extension()
         .and_then(|extension| extension.to_str())
@@ -596,7 +595,7 @@ fn process_one(
         .prefix(".imgo-")
         .suffix(&suffix)
         .tempfile_in(parent)
-        .context_with(|| {
+        .with_context(|| {
             format!("create output beside {}", destination.display())
         })?;
 
@@ -605,12 +604,11 @@ fn process_one(
         Outcome::Produced(warnings) => warnings,
     };
     let metadata = fs_err::metadata(temporary.path())?;
-    if metadata.len() == 0 {
-        bail!(
-            "encoder produced an empty output for {}",
-            image.path.display()
-        );
-    }
+    eros::ensure!(
+        metadata.len() > 0,
+        "encoder produced an empty output for {}",
+        image.path.display()
+    );
     let source_permissions = fs_err::metadata(&input)?.permissions();
     fs_err::set_permissions(temporary.path(), source_permissions)?;
     // External tools may replace the path's inode. Reopen the encoded path
@@ -618,14 +616,8 @@ fn process_one(
     OpenOptions::new()
         .read(true)
         .write(true)
-        .open(temporary.path())
-        .context_with(|| {
-            format!("open encoded output for {}", image.path.display())
-        })?
-        .sync_all()
-        .context_with(|| {
-            format!("flush encoded output for {}", image.path.display())
-        })?;
+        .open(temporary.path())?
+        .sync_all()?;
 
     if let SourceCommit::MoveToBackup(backup) = source_commit {
         if let Some(backup_parent) = backup.parent() {
@@ -638,13 +630,13 @@ fn process_one(
     temporary
         .persist(&destination)
         .map_err(|error| error.error)
-        .context_with(|| {
+        .with_context(|| {
             format!("commit encoded output to {}", destination.display())
         })?;
     Ok(Outcome::Produced(warnings))
 }
 
-fn progress_bar(length: usize) -> rootcause::Result<ProgressBar> {
+fn progress_bar(length: usize) -> eros::Result<ProgressBar> {
     let bar = ProgressBar::new(u64::try_from(length)?);
     let style = ProgressStyle::with_template(
         "{spinner:.green} [{elapsed_precise}] [{bar:40.blue/gray}] {pos}/{len} ({eta})",
@@ -667,8 +659,7 @@ mod tests {
     use crate::transcoder::avif::Avif;
 
     #[test]
-    fn commits_once_and_resumes_from_backup_state() -> rootcause::Result<()>
-    {
+    fn commits_once_and_resumes_from_backup_state() -> eros::Result<()> {
         let temporary = tempfile::tempdir()?;
         let workspace = temporary.path();
         let source = workspace.join("page.png");
@@ -685,7 +676,7 @@ mod tests {
             false,
             NonZeroU64::MIN,
             |image| image,
-            |_| Ok(ImageFormat::AVIF),
+            |_| ImageFormat::AVIF,
             |_, input, output| {
                 assert_eq!(input, source);
                 calls.fetch_add(1, Ordering::Relaxed);
@@ -715,10 +706,10 @@ mod tests {
             false,
             NonZeroU64::MIN,
             |image| image,
-            |_| Ok(ImageFormat::AVIF),
-            |_, _, _| -> rootcause::Result<Outcome> {
+            |_| ImageFormat::AVIF,
+            |_, _, _| -> eros::Result<Outcome> {
                 calls.fetch_add(1, Ordering::Relaxed);
-                rootcause::bail!("completed work must not execute again")
+                eros::bail!("completed work must not execute again")
             },
         )?;
         assert_eq!(resumed_summary.processed, 0);
@@ -728,8 +719,8 @@ mod tests {
     }
 
     #[test]
-    fn one_failure_does_not_cancel_independent_images()
-    -> rootcause::Result<()> {
+    fn one_failure_does_not_cancel_independent_images() -> eros::Result<()>
+    {
         let temporary = tempfile::tempdir()?;
         let workspace = temporary.path();
         let failed = workspace.join("a.png");
@@ -750,10 +741,10 @@ mod tests {
             false,
             NonZeroU64::MIN,
             |image| image,
-            |_| Ok(ImageFormat::AVIF),
+            |_| ImageFormat::AVIF,
             |image, _, output| {
                 if image.path == failed {
-                    rootcause::bail!("deliberate failure");
+                    eros::bail!("deliberate failure");
                 }
                 fs_err::write(output, b"encoded")?;
                 Ok(Outcome::produced())
@@ -769,7 +760,7 @@ mod tests {
     }
 
     #[test]
-    fn declined_inputs_stay_untouched() -> rootcause::Result<()> {
+    fn declined_inputs_stay_untouched() -> eros::Result<()> {
         let temporary = tempfile::tempdir()?;
         let workspace = temporary.path();
         let source = workspace.join("page.png");
@@ -785,7 +776,7 @@ mod tests {
             false,
             NonZeroU64::MIN,
             |image| image,
-            |_| Ok(ImageFormat::AVIF),
+            |_| ImageFormat::AVIF,
             |_, _, _| {
                 Ok(Outcome::Skipped("deliberate decline".to_owned()))
             },
@@ -799,8 +790,8 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_bytes_override_clean_scan_color_gate()
-    -> rootcause::Result<()> {
+    fn reviewed_bytes_override_clean_scan_color_gate() -> eros::Result<()>
+    {
         use crate::transcoder::magick::CleanScan;
 
         let temporary = tempfile::tempdir()?;
@@ -837,8 +828,8 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_candidate_commits_without_reencoding()
-    -> rootcause::Result<()> {
+    fn reviewed_candidate_commits_without_reencoding() -> eros::Result<()>
+    {
         let temporary = tempfile::tempdir()?;
         let workspace = temporary.path();
         let source = workspace.join("page.png");

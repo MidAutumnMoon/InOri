@@ -5,7 +5,7 @@ use std::path::Path;
 use bpaf::Parser;
 use bpaf::construct;
 use bpaf::long;
-use rootcause::prelude::ResultExt as _;
+use eros::Context as _;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -63,11 +63,7 @@ impl Meta for Jxl {
 }
 
 impl Operation for Jxl {
-    fn run(
-        &self,
-        input: &Path,
-        output: &Path,
-    ) -> rootcause::Result<Outcome> {
+    fn run(&self, input: &Path, output: &Path) -> eros::Result<Outcome> {
         let directory =
             tempfile::tempdir().context("create JXL work directory")?;
         let standard_path = directory.path().join("standard.jxl");
@@ -96,7 +92,7 @@ impl Operation for Jxl {
     }
 }
 
-fn encode_standard(input: &Path, output: &Path) -> rootcause::Result<()> {
+fn encode_standard(input: &Path, output: &Path) -> eros::Result<()> {
     let mut command = Tool::Cjxl.command();
     command.args(["--distance", "0"]);
     command.args(["--effort", "9"]);
@@ -105,7 +101,7 @@ fn encode_standard(input: &Path, output: &Path) -> rootcause::Result<()> {
     run_command("cjxl lossless", input, &mut command)
 }
 
-fn encode_expert(input: &Path, output: &Path) -> rootcause::Result<()> {
+fn encode_expert(input: &Path, output: &Path) -> eros::Result<()> {
     let mut command = Tool::Cjxl.command();
     command.arg("--allow_expert_options");
     command.args(["--effort", "8"]);

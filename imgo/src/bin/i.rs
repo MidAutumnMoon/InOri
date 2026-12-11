@@ -1,11 +1,13 @@
 use std::fmt;
 use std::process::Command;
+use std::process::ExitCode;
 use std::str::FromStr;
 
 use bpaf::OptionParser;
 use bpaf::Parser as _;
 use bpaf::construct;
 use bpaf::positional;
+use eros::Context as _;
 use imgo::automation::PlanOpts;
 use imgo::automation::RunOpts;
 use imgo::automation::create_plan;
@@ -29,9 +31,6 @@ use imgo::transcoder::magick::denoise_cli;
 use imgo::transcoder::tomato::Tomato;
 use imgo::transcoder::tomato::cli as tomato_cli;
 use rlimit::Resource;
-use rootcause::Result;
-use rootcause::bail;
-use rootcause::prelude::ResultExt as _;
 use tracing::debug;
 use tracing::warn;
 
@@ -103,7 +102,7 @@ impl fmt::Display for Shell {
 impl FromStr for Shell {
     type Err = String;
 
-    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "bash" => Ok(Self::Bash),
             "zsh" => Ok(Self::Zsh),
@@ -121,7 +120,7 @@ impl FromStr for Shell {
 /// the parser. Re-exec the current binary with that flag and print the
 /// captured script. Generation and runtime completion use separate flags, so
 /// the generated script never regenerates itself.
-fn run_completion(shell: Shell) -> Result<()> {
+fn run_completion(shell: Shell) -> eros::Result<()> {
     let executable = std::env::current_exe()
         .context("resolve the current executable")?;
     let flag = format!("--bpaf-complete-style-{}", shell.as_str());
@@ -129,13 +128,12 @@ fn run_completion(shell: Shell) -> Result<()> {
         .arg(&flag)
         .output()
         .context("re-run the current executable to generate completion")?;
-    if !output.status.success() {
-        bail!(
-            "completion generation failed (exit {:?}):\n{}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    eros::ensure!(
+        output.status.success(),
+        "completion generation failed (exit {:?}):\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
     let script = String::from_utf8(output.stdout)
         .context("completion output is not valid UTF-8")?;
     print!("{script}");
@@ -233,8 +231,22 @@ fn cli() -> OptionParser<CliOpts> {
     .version(env!("CARGO_PKG_VERSION"))
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let _log_guard = ino_tracing::init_tracing_subscriber();
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        #[expect(
+            clippy::use_debug,
+            reason = "eros renders context frames only via Debug"
+        )]
+        Err(error) => {
+            eprintln!("{error:#?}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> eros::Result<()> {
     let options = cli().run();
 
     match Resource::NOFILE.get() {
@@ -300,7 +312,7 @@ mod tests {
 
     use super::*;
 
-    fn parse(args: &[&str]) -> std::result::Result<CliOpts, ParseFailure> {
+    fn parse(args: &[&str]) -> Result<CliOpts, ParseFailure> {
         cli().run_inner(Args::from(args).set_name("i"))
     }
 

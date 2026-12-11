@@ -7,7 +7,6 @@ use std::str::FromStr;
 use bpaf::Parser;
 use bpaf::construct;
 use bpaf::long;
-use rootcause::bail;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -70,7 +69,7 @@ impl fmt::Display for Chroma {
 impl FromStr for Chroma {
     type Err = String;
 
-    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "auto" => Ok(Self::Auto),
             "444" => Ok(Self::Yuv444),
@@ -182,24 +181,20 @@ impl Meta for Avif {
 }
 
 impl Operation for Avif {
-    fn validate(&self) -> rootcause::Result<()> {
-        if self.quality > 100 {
-            bail!("AVIF quality must be in 0..=100");
-        }
-        if !matches!(self.depth, 8 | 10 | 12) {
-            bail!("AVIF depth must be 8, 10, or 12");
-        }
-        if self.speed > 10 {
-            bail!("AVIF speed must be in 0..=10");
-        }
+    fn validate(&self) -> eros::Result<()> {
+        eros::ensure!(
+            self.quality <= 100,
+            "AVIF quality must be in 0..=100"
+        );
+        eros::ensure!(
+            matches!(self.depth, 8 | 10 | 12),
+            "AVIF depth must be 8, 10, or 12"
+        );
+        eros::ensure!(self.speed <= 10, "AVIF speed must be in 0..=10");
         Ok(())
     }
 
-    fn run(
-        &self,
-        input: &Path,
-        output: &Path,
-    ) -> rootcause::Result<Outcome> {
+    fn run(&self, input: &Path, output: &Path) -> eros::Result<Outcome> {
         self.validate()?;
 
         let mut command = Tool::AvifEnc.command();

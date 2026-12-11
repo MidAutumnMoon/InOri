@@ -39,7 +39,7 @@ fn run() -> eros::Result<ExitCode> {
 
     // Heuristics run cheapest-first: pure path comparison before parent
     // traversal with IO.
-    let decision = match heuristic_nix_store(&cwd)? {
+    let decision = match heuristic_nix_store(&cwd) {
         Some(decision) => decision,
         None => heuristic_git(&cwd)?.unwrap_or(Decision::StayHere),
     };
@@ -74,24 +74,22 @@ enum Decision {
 }
 
 /// `None` means the heuristic does not apply, deferring to the next one.
-type HeuristicResult = eros::Result<Option<Decision>>;
-
 #[instrument]
-fn heuristic_nix_store(cwd: &Path) -> HeuristicResult {
+fn heuristic_nix_store(cwd: &Path) -> Option<Decision> {
     let Some(rest) = cwd.strip_prefix(NIX_STORE).ok() else {
         trace!("CWD is outside of the nix store, skipping this heuristic");
-        return Ok(None);
+        return None;
     };
 
     let Some(package) = rest.components().next() else {
-        return Ok(Some(Decision::StayHere));
+        return Some(Decision::StayHere);
     };
 
-    Ok(Some(Decision::GoUpward(Path::new(NIX_STORE).join(package))))
+    Some(Decision::GoUpward(Path::new(NIX_STORE).join(package)))
 }
 
 #[instrument]
-fn heuristic_git(cwd: &Path) -> HeuristicResult {
+fn heuristic_git(cwd: &Path) -> eros::Result<Option<Decision>> {
     let (repo, _trust) = match upwards(cwd) {
         Ok(found) => found,
         Err(err) if err.is_not_found() => {
@@ -119,7 +117,7 @@ mod test {
     use assert_fs::prelude::*;
 
     fn nix_decision(path: &str) -> Option<Decision> {
-        heuristic_nix_store(Path::new(path)).unwrap()
+        heuristic_nix_store(Path::new(path))
     }
 
     #[test]

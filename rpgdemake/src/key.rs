@@ -1,6 +1,4 @@
-use rootcause::Result;
-use rootcause::bail;
-use rootcause::prelude::ResultExt as _;
+use eros::Context as _;
 use tracing::debug;
 
 use crate::lore::ENCRYPTED_PART_LEN;
@@ -18,13 +16,12 @@ pub struct Key {
 
 impl Key {
     /// Decode a hex-encoded encryption key string.
-    fn from_hex(raw_key: &str) -> Result<Self> {
-        if raw_key.len() != 2 * KEY_LEN {
-            bail!(
-                "\"{raw_key}\" is not a valid encryption key. \
-                Maybe it's fake, obfuscated or broken."
-            );
-        }
+    fn from_hex(raw_key: &str) -> eros::Result<Self> {
+        eros::ensure!(
+            raw_key.len() == 2 * KEY_LEN,
+            "\"{raw_key}\" is not a valid encryption key. \
+             Maybe it's fake, obfuscated or broken."
+        );
 
         let mut value = [0_u8; KEY_LEN];
         hex::decode_to_slice(raw_key, &mut value)?;
@@ -33,7 +30,7 @@ impl Key {
     }
 
     #[tracing::instrument(skip_all)]
-    pub fn parse_json(json: &str) -> Result<Option<Self>> {
+    pub fn parse_json(json: &str) -> eros::Result<Option<Self>> {
         use serde_json::Value;
 
         debug!("try find encryption key in JSON");

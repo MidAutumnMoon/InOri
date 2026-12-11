@@ -7,8 +7,7 @@ use std::str::FromStr;
 use bpaf::Parser;
 use bpaf::construct;
 use bpaf::long;
-use rootcause::bail;
-use rootcause::prelude::ResultExt as _;
+use eros::Context as _;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -77,7 +76,7 @@ impl fmt::Display for Mode {
 impl FromStr for Mode {
     type Err = String;
 
-    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "artifact" => Ok(Self::Artifact),
             "adaptive-blur" => Ok(Self::AdaptiveBlur),
@@ -143,25 +142,22 @@ impl Meta for Denoise {
 }
 
 impl Operation for Denoise {
-    fn validate(&self) -> rootcause::Result<()> {
-        if self
-            .strength
-            .as_deref()
-            .is_some_and(|strength| strength.trim().is_empty())
-        {
-            bail!("denoise strength cannot be empty");
-        }
-        if self.mode == Mode::Despeckle && self.strength.is_some() {
-            bail!("despeckle does not accept --strength");
-        }
+    fn validate(&self) -> eros::Result<()> {
+        eros::ensure!(
+            !self
+                .strength
+                .as_deref()
+                .is_some_and(|strength| strength.trim().is_empty()),
+            "denoise strength cannot be empty"
+        );
+        eros::ensure!(
+            !(self.mode == Mode::Despeckle && self.strength.is_some()),
+            "despeckle does not accept --strength"
+        );
         Ok(())
     }
 
-    fn run(
-        &self,
-        input: &Path,
-        output: &Path,
-    ) -> rootcause::Result<Outcome> {
+    fn run(&self, input: &Path, output: &Path) -> eros::Result<Outcome> {
         self.validate()?;
         let mut command = Tool::Magick.command();
         command.arg(input);
@@ -299,17 +295,9 @@ impl Meta for FlattenSandTone {
 }
 
 impl Operation for FlattenSandTone {
-    fn validate(&self) -> rootcause::Result<()> {
-        Ok(())
-    }
-
-    fn run(
-        &self,
-        input: &Path,
-        output: &Path,
-    ) -> rootcause::Result<Outcome> {
+    fn run(&self, input: &Path, output: &Path) -> eros::Result<Outcome> {
         let (width, height) = image::image_dimensions(input)
-            .context_with(|| {
+            .with_context(|| {
                 format!("read dimensions of {}", input.display())
             })?;
         let preset = self.preset(width.max(height));
@@ -507,14 +495,11 @@ impl Meta for CleanScan {
 }
 
 impl CleanScan {
-    fn color_refusal(
-        &self,
-        input: &Path,
-    ) -> rootcause::Result<Option<String>> {
+    fn color_refusal(&self, input: &Path) -> eros::Result<Option<String>> {
         if self.allow_color {
             return Ok(None);
         }
-        let decoded = image::open(input).context_with(|| {
+        let decoded = image::open(input).with_context(|| {
             format!(
                 "decode {} to check for color content",
                 input.display()
@@ -528,26 +513,23 @@ impl CleanScan {
 }
 
 impl Operation for CleanScan {
-    fn validate(&self) -> rootcause::Result<()> {
-        if self.black_threshold > 100 {
-            bail!("clean-scan black threshold must be in 0..=100");
-        }
-        if self.white_threshold > 100 {
-            bail!("clean-scan white threshold must be in 0..=100");
-        }
-        if self.black_threshold >= self.white_threshold {
-            bail!(
-                "clean-scan black threshold must be less than white threshold"
-            );
-        }
+    fn validate(&self) -> eros::Result<()> {
+        eros::ensure!(
+            self.black_threshold <= 100,
+            "clean-scan black threshold must be in 0..=100"
+        );
+        eros::ensure!(
+            self.white_threshold <= 100,
+            "clean-scan white threshold must be in 0..=100"
+        );
+        eros::ensure!(
+            self.black_threshold < self.white_threshold,
+            "clean-scan black threshold must be less than white threshold"
+        );
         Ok(())
     }
 
-    fn run(
-        &self,
-        input: &Path,
-        output: &Path,
-    ) -> rootcause::Result<Outcome> {
+    fn run(&self, input: &Path, output: &Path) -> eros::Result<Outcome> {
         self.validate()?;
         if let Some(reason) = self.color_refusal(input)? {
             return Ok(Outcome::Skipped(reason));
@@ -634,17 +616,17 @@ mod tests {
     }
 
     #[test]
-    fn clean_scan_validation() -> rootcause::Result<()> {
+    fn clean_scan_validation() -> eros::Result<()> {
         let defaults = CleanScan::default();
-        if defaults
-            != (CleanScan {
-                black_threshold: 2,
-                white_threshold: 98,
-                ..CleanScan::default()
-            })
-        {
-            bail!("unexpected CleanScan defaults: {defaults:?}");
-        }
+        eros::ensure!(
+            defaults
+                == CleanScan {
+                    black_threshold: 2,
+                    white_threshold: 98,
+                    ..CleanScan::default()
+                },
+            "unexpected CleanScan defaults: {defaults:?}"
+        );
         defaults.validate()?;
 
         let full_range = CleanScan {
@@ -676,18 +658,17 @@ mod tests {
                 ..CleanScan::default()
             },
         ] {
-            if bad.validate().is_ok() {
-                bail!(
-                    "expected invalid thresholds to be rejected: {bad:?}"
-                );
-            }
+            eros::ensure!(
+                bad.validate().is_err(),
+                "expected invalid thresholds to be rejected: {bad:?}"
+            );
         }
         Ok(())
     }
 
     #[test]
     #[expect(clippy::panic_in_result_fn, reason = "test assertions")]
-    fn clean_scan_declines_color_content() -> rootcause::Result<()> {
+    fn clean_scan_declines_color_content() -> eros::Result<()> {
         use image::Rgba;
         use image::RgbaImage;
 

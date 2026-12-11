@@ -1,7 +1,6 @@
 use std::process::Command;
 
-use rootcause::bail;
-use rootcause::prelude::ResultExt as _;
+use eros::Context as _;
 
 /// External programs used by recipe steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -44,7 +43,7 @@ impl Tool {
     ///
     /// Returns an error when the executable cannot be spawned or its version
     /// probe exits unsuccessfully.
-    pub fn verify(self) -> rootcause::Result<()> {
+    pub fn verify(self) -> eros::Result<()> {
         let mut command = self.command();
         command.arg(match self {
             Self::Magick => "-version",
@@ -52,15 +51,14 @@ impl Tool {
         });
         let output = command
             .output()
-            .context_with(|| format!("spawn {}", self.name()))?;
-        if !output.status.success() {
-            bail!(
-                "{} failed its version probe (exit {:?}):\n{}",
-                self.name(),
-                output.status.code(),
-                String::from_utf8_lossy(&output.stderr),
-            );
-        }
+            .with_context(|| format!("spawn {}", self.name()))?;
+        eros::ensure!(
+            output.status.success(),
+            "{} failed its version probe (exit {:?}):\n{}",
+            self.name(),
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr),
+        );
         Ok(())
     }
 }

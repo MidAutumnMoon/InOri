@@ -1,9 +1,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-use rootcause::bail;
-use rootcause::option_ext::OptionExt as _;
-use rootcause::prelude::ResultExt as _;
+use eros::Context as _;
 use tracing::debug;
 use tracing::instrument;
 use walkdir::DirEntry;
@@ -26,17 +24,11 @@ pub fn collect_images(
     workspace: &Path,
     formats: &[ImageFormat],
     recursive: bool,
-) -> rootcause::Result<Vec<Image>> {
-    if formats.is_empty() {
-        bail!("image formats cannot be empty");
-    }
+) -> eros::Result<Vec<Image>> {
+    eros::ensure!(!formats.is_empty(), "image formats cannot be empty");
     let workspace =
-        fs_err::canonicalize(workspace).context_with(|| {
-            format!("resolve workspace {}", workspace.display())
-        })?;
-    if !workspace.is_dir() {
-        bail!("workspace is not a directory");
-    }
+        fs_err::canonicalize(workspace).context("resolve workspace")?;
+    eros::ensure!(workspace.is_dir(), "workspace is not a directory");
 
     let walker = WalkDir::new(&workspace).follow_links(false);
     let walker = if recursive {
@@ -90,35 +82,34 @@ pub fn selected_image(
     workspace: &Path,
     selected: &Path,
     accepted: &[ImageFormat],
-) -> rootcause::Result<Image> {
+) -> eros::Result<Image> {
     let path = if selected.is_absolute() {
         selected.to_path_buf()
     } else {
         workspace.join(selected)
     };
-    let path = fs_err::canonicalize(&path).context_with(|| {
-        format!("resolve selected image {}", path.display())
+    let path =
+        fs_err::canonicalize(&path).context("resolve selected image")?;
+    eros::ensure!(
+        path.is_file(),
+        "selection is not a file: {}",
+        path.display()
+    );
+    let format = ImageFormat::from_path(&path).ok_or_else(|| {
+        eros::error!("unsupported image extension: {}", path.display())
     })?;
-    if !path.is_file() {
-        bail!("selection is not a file: {}", path.display());
-    }
-    let format = ImageFormat::from_path(&path).context_with(|| {
-        format!("unsupported image extension: {}", path.display())
-    })?;
-    if !accepted.contains(&format) {
-        bail!(
-            "format {:?} of {} is not accepted by this recipe",
-            format,
-            path.display()
-        );
-    }
+    eros::ensure!(
+        accepted.contains(&format),
+        "format {:?} of {} is not accepted by this recipe",
+        format,
+        path.display()
+    );
     Ok(Image { path, format })
 }
 
 #[must_use]
 pub fn destination_path(source: &Path, output: ImageFormat) -> PathBuf {
-    let extension = output.primary_extension().unwrap_or("output");
-    source.with_extension(extension)
+    source.with_extension(output.primary_extension())
 }
 
 /// Preserve the workspace-relative tree under `.backup`. Absolute selections

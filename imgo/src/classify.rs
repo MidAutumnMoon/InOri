@@ -1,6 +1,6 @@
 use std::fmt;
 
-use rootcause::prelude::ResultExt as _;
+use eros::Context as _;
 
 use crate::img::Image;
 
@@ -392,9 +392,9 @@ impl fmt::Display for GroupKey {
 /// # Errors
 ///
 /// Returns an error when the image cannot be opened or decoded.
-pub fn analyze(image: Image) -> rootcause::Result<AnalyzedImage> {
+pub fn analyze(image: Image) -> eros::Result<AnalyzedImage> {
     let decoded = image::open(&image.path)
-        .context_with(|| format!("decode {}", image.path.display()))?;
+        .with_context(|| format!("decode {}", image.path.display()))?;
     let pixels = decoded.into_rgba8();
     let features = analyze_rgba(&pixels);
     Ok(AnalyzedImage { image, features })

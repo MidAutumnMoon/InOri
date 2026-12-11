@@ -14,13 +14,11 @@ use bpaf::Parser;
 use bpaf::construct;
 use bpaf::long;
 use bpaf::positional;
+use eros::Context as _;
 use indicatif::ProgressBar;
 use indicatif::ProgressStyle;
 use rayon::ThreadPoolBuilder;
 use rayon::prelude::*;
-use rootcause::bail;
-use rootcause::option_ext::OptionExt as _;
-use rootcause::prelude::ResultExt as _;
 use serde::Deserialize;
 use serde::Serialize;
 use tempfile::Builder;
@@ -322,14 +320,10 @@ struct ReviewManifest {
 ///
 /// Returns an error for invalid paths, image decode or candidate encode
 /// failures, unsafe/existing managed outputs, or serialization errors.
-pub fn create_plan(options: &PlanOpts) -> rootcause::Result<PathBuf> {
+pub fn create_plan(options: &PlanOpts) -> eros::Result<PathBuf> {
     let workspace = fs_err::canonicalize(&options.workspace)
-        .context_with(|| {
-            format!("resolve workspace {}", options.workspace.display())
-        })?;
-    if !workspace.is_dir() {
-        bail!("workspace is not a directory");
-    }
+        .context("resolve workspace")?;
+    eros::ensure!(workspace.is_dir(), "workspace is not a directory");
     let output = options
         .output
         .clone()
@@ -340,15 +334,15 @@ pub fn create_plan(options: &PlanOpts) -> rootcause::Result<PathBuf> {
             .clone()
             .unwrap_or_else(|| workspace.join(REVIEW_DIR_NAME)),
     )?;
-    if !options.force && output.exists() {
-        bail!(
-            "plan already exists: {} (pass --force to replace it)",
-            output.display()
-        );
-    }
-    if resolve_output_path(&output)?.starts_with(&review_directory) {
-        bail!("plan output cannot be inside its managed review directory");
-    }
+    eros::ensure!(
+        options.force || !output.exists(),
+        "plan already exists: {} (pass --force to replace it)",
+        output.display()
+    );
+    eros::ensure!(
+        !resolve_output_path(&output)?.starts_with(&review_directory),
+        "plan output cannot be inside its managed review directory"
+    );
     validate_review_target(&review_directory, &workspace, options.force)?;
     let previous_manifest = if options.force || !review_directory.exists()
     {
@@ -365,9 +359,7 @@ pub fn create_plan(options: &PlanOpts) -> rootcause::Result<PathBuf> {
         &[ImageFormat::PNG, ImageFormat::JPG],
         !options.no_recursive,
     )?;
-    if images.is_empty() {
-        bail!("no PNG/JPEG images found");
-    }
+    eros::ensure!(!images.is_empty(), "no PNG/JPEG images found");
     let analysis_jobs = options.jobs.unwrap_or_else(default_analysis_jobs);
     let progress = analysis_progress(images.len(), analysis_jobs)?;
     let pool = ThreadPoolBuilder::new()
@@ -386,7 +378,7 @@ pub fn create_plan(options: &PlanOpts) -> rootcause::Result<PathBuf> {
     });
     progress.finish_and_clear();
     let analysis =
-        results.into_iter().collect::<rootcause::Result<Vec<_>>>()?;
+        results.into_iter().collect::<eros::Result<Vec<_>>>()?;
 
     let plan = Plan::from_analysis(
         workspace,
@@ -400,9 +392,7 @@ pub fn create_plan(options: &PlanOpts) -> rootcause::Result<PathBuf> {
 
     let parent =
         review_directory.parent().unwrap_or_else(|| Path::new("."));
-    fs_err::create_dir_all(parent).context_with(|| {
-        format!("create review parent {}", parent.display())
-    })?;
+    fs_err::create_dir_all(parent).context("create review parent")?;
     let staging = Builder::new()
         .prefix(".imgo-review-next-")
         .tempdir_in(parent)
@@ -415,22 +405,11 @@ pub fn create_plan(options: &PlanOpts) -> rootcause::Result<PathBuf> {
 
     let staged_path = staging.keep();
     if review_directory.exists() {
-        fs_err::remove_dir_all(&review_directory).context_with(|| {
-            format!(
-                "replace managed review directory {}",
-                review_directory.display()
-            )
-        })?;
+        fs_err::remove_dir_all(&review_directory)
+            .context("replace managed review directory")?;
     }
-    fs_err::rename(&staged_path, &review_directory).context_with(
-        || {
-            format!(
-                "install staged review {} at {}",
-                staged_path.display(),
-                review_directory.display()
-            )
-        },
-    )?;
+    fs_err::rename(&staged_path, &review_directory)
+        .context("install staged review")?;
 
     plan.write(&output, options.force)?;
     print_plan_summary(&plan, &output);
@@ -449,51 +428,40 @@ pub fn create_plan(options: &PlanOpts) -> rootcause::Result<PathBuf> {
 ///
 /// Returns an error when the plan is invalid or stale, preflight detects a
 /// conflict, a tool is missing, or one or more image jobs fail.
-pub fn run_plan(options: &RunOpts) -> rootcause::Result<()> {
+pub fn run_plan(options: &RunOpts) -> eros::Result<()> {
     let plan = Plan::read(&options.plan)?;
     plan.validate()?;
     plan.validate_source_metadata()?;
     let review_manifest =
         read_review_manifest(&plan.review_directory).ok();
 
-    let mut selected_recipes: BTreeMap<String, Arc<Recipe>> =
+    let mut selected_recipes: BTreeMap<&str, Arc<Recipe>> =
         BTreeMap::new();
-    for group in &plan.groups {
-        match selected_recipes.entry(group.selected_recipe.clone()) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                let recipe =
-                    plan.recipes.get(entry.key()).context_with(|| {
-                        format!("unknown recipe {}", entry.key())
-                    })?;
-                entry.insert(Arc::new(recipe.clone()));
-            }
-            std::collections::btree_map::Entry::Occupied(_) => {}
-        }
-    }
     let mut jobs = Vec::new();
     for group in &plan.groups {
-        let recipe = Arc::clone(
-            selected_recipes
-                .get(&group.selected_recipe)
-                .context("selected recipe was not prepared")?,
-        );
+        let recipe = match selected_recipes.entry(&group.selected_recipe) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let recipe = Arc::new(plan.recipe(entry.key())?.clone());
+                Arc::clone(entry.insert(recipe))
+            }
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                Arc::clone(entry.get())
+            }
+        };
         for file in &group.files {
             let path = plan.workspace.join(&file.path);
-            let format = ImageFormat::from_path(&file.path)
-                .context("planned image has unsupported extension")?;
-            let reviewed_output = if file.path == group.representative {
-                if let Some(manifest) = &review_manifest {
-                    reviewed_candidate(
-                        manifest,
-                        &plan.review_directory,
-                        file,
-                        format,
-                        &group.selected_recipe,
-                        &recipe,
-                    )?
-                } else {
-                    None
-                }
+            let format = file.format()?;
+            let reviewed_output = if file.path == group.representative
+                && let Some(manifest) = &review_manifest
+            {
+                reviewed_candidate(
+                    manifest,
+                    &plan.review_directory,
+                    file,
+                    format,
+                    &group.selected_recipe,
+                    &recipe,
+                )?
             } else {
                 None
             };
@@ -522,44 +490,43 @@ fn validate_review_target(
     output: &Path,
     workspace: &Path,
     force: bool,
-) -> rootcause::Result<()> {
+) -> eros::Result<()> {
     let resolved_output = resolve_output_path(output)?;
-    if resolved_output == workspace
-        || workspace.starts_with(&resolved_output)
-        || resolved_output.starts_with(workspace.join(BACKUP_DIR_NAME))
-    {
-        bail!(
-            "refusing to manage unsafe review directory {}",
-            resolved_output.display()
-        );
-    }
+    eros::ensure!(
+        resolved_output != workspace
+            && !workspace.starts_with(&resolved_output)
+            && !resolved_output
+                .starts_with(workspace.join(BACKUP_DIR_NAME)),
+        "refusing to manage unsafe review directory {}",
+        resolved_output.display()
+    );
     if !output.exists() {
         return Ok(());
     }
-    if !output.is_dir() {
-        bail!("review output is not a directory: {}", output.display());
-    }
+    eros::ensure!(
+        output.is_dir(),
+        "review output is not a directory: {}",
+        output.display()
+    );
     if force {
         return Ok(());
     }
-    let manifest = read_review_manifest(output).context_with(|| {
+    let manifest = read_review_manifest(output).with_context(|| {
         format!(
             "{} is not a managed imgo review directory; pass --force to replace it",
             output.display()
         )
     })?;
-    if manifest.version != REVIEW_VERSION
-        || manifest.workspace != workspace
-    {
-        bail!(
-            "review directory {} belongs to another schema or workspace; pass --force to replace it",
-            output.display()
-        );
-    }
+    eros::ensure!(
+        manifest.version == REVIEW_VERSION
+            && manifest.workspace == workspace,
+        "review directory {} belongs to another schema or workspace; pass --force to replace it",
+        output.display()
+    );
     Ok(())
 }
 
-fn resolve_output_path(path: &Path) -> rootcause::Result<PathBuf> {
+fn resolve_output_path(path: &Path) -> eros::Result<PathBuf> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -580,20 +547,17 @@ fn resolve_output_path(path: &Path) -> rootcause::Result<PathBuf> {
         }
     }
     if normalized.exists() {
-        Ok(fs_err::canonicalize(&normalized).context_with(|| {
-            format!("resolve review output {}", normalized.display())
-        })?)
+        Ok(fs_err::canonicalize(&normalized)?)
     } else {
         Ok(normalized)
     }
 }
 
-fn read_review_manifest(root: &Path) -> rootcause::Result<ReviewManifest> {
+fn read_review_manifest(root: &Path) -> eros::Result<ReviewManifest> {
     let path = root.join(REVIEW_MANIFEST_NAME);
-    let raw = fs_err::read_to_string(&path).context_with(|| {
-        format!("read review manifest {}", path.display())
-    })?;
-    let manifest = serde_json::from_str(&raw).context_with(|| {
+    let raw =
+        fs_err::read_to_string(&path).context("read review manifest")?;
+    let manifest = serde_json::from_str(&raw).with_context(|| {
         format!("parse review manifest {}", path.display())
     })?;
     Ok(manifest)
@@ -606,14 +570,12 @@ fn reviewed_candidate(
     input_format: ImageFormat,
     recipe_name: &str,
     recipe: &Recipe,
-) -> rootcause::Result<Option<PathBuf>> {
+) -> eros::Result<Option<PathBuf>> {
     if manifest.version != REVIEW_VERSION {
         return Ok(None);
     }
     let output_format = recipe.validate_for(input_format)?;
-    let extension = output_format
-        .primary_extension()
-        .context("recipe output has no extension")?;
+    let extension = output_format.primary_extension();
     let Some(candidate) = manifest.candidates.iter().find(|candidate| {
         candidate.source.path == planned.path
             && candidate.recipe_name == recipe_name
@@ -653,21 +615,13 @@ fn reviewed_candidate(
 fn collect_required_review_tools(
     plan: &Plan,
     previous: Option<(&ReviewManifest, &Path)>,
-) -> rootcause::Result<BTreeSet<Tool>> {
+) -> eros::Result<BTreeSet<Tool>> {
     let mut tools = BTreeSet::new();
     for group in &plan.groups {
-        let planned = group
-            .files
-            .iter()
-            .find(|file| file.path == group.representative)
-            .context("representative is absent from its group")?;
-        let input_format = ImageFormat::from_path(&planned.path)
-            .context("planned image has unsupported extension")?;
+        let planned = group.representative()?;
+        let input_format = planned.format()?;
         for name in group.recipe_names() {
-            let recipe = plan
-                .recipes
-                .get(name)
-                .context_with(|| format!("unknown recipe {name}"))?;
+            let recipe = plan.recipe(name)?;
             let reused = if let Some((manifest, root)) = previous {
                 reviewed_candidate(
                     manifest,
@@ -693,17 +647,12 @@ fn render_review(
     plan: &Plan,
     output: &Path,
     previous: Option<(&ReviewManifest, &Path)>,
-) -> rootcause::Result<ReviewManifest> {
+) -> eros::Result<ReviewManifest> {
     let mut candidates = Vec::new();
     for (group_index, group) in plan.groups.iter().enumerate() {
-        let planned = group
-            .files
-            .iter()
-            .find(|file| file.path == group.representative)
-            .context("representative is absent from its group")?;
+        let planned = group.representative()?;
         let source = plan.resolve_planned_source(planned)?;
-        let input_format = ImageFormat::from_path(&planned.path)
-            .context("planned image has unsupported extension")?;
+        let input_format = planned.format()?;
         let directory_name =
             review_group_directory_name(group_index, group, planned);
         let directory = output.join(&directory_name);
@@ -730,14 +679,9 @@ fn render_review(
 
         println!("\n{} — {}", group.id, planned.path.display());
         for (candidate_index, name) in group.recipe_names().enumerate() {
-            let recipe = plan
-                .recipes
-                .get(name)
-                .context_with(|| format!("unknown recipe {name}"))?;
+            let recipe = plan.recipe(name)?;
             let output_format = recipe.validate_for(input_format)?;
-            let extension = output_format
-                .primary_extension()
-                .context("recipe output has no extension")?;
+            let extension = output_format.primary_extension();
             let selected = name == &group.selected_recipe;
             let role = if selected { "selected" } else { "candidate" };
             let artifact_name = candidate_artifact_file_name(
@@ -781,15 +725,14 @@ fn render_review(
                     )?;
                     continue;
                 }
-                if fs_err::metadata(temporary.path())?.len() == 0 {
-                    bail!(
-                        "candidate recipe {name} produced an empty output"
-                    );
-                }
+                eros::ensure!(
+                    fs_err::metadata(temporary.path())?.len() > 0,
+                    "candidate recipe {name} produced an empty output"
+                );
                 temporary
                     .persist(&artifact_path)
                     .map_err(|error| error.error)
-                    .context_with(|| {
+                    .with_context(|| {
                         format!(
                             "commit reviewed candidate {}",
                             artifact_path.display()
@@ -856,7 +799,7 @@ fn candidate_artifact_file_name(
     format!("{index:02}--{recipe}.{extension}")
 }
 
-fn write_json_atomic<T>(value: &T, path: &Path) -> rootcause::Result<()>
+fn write_json_atomic<T>(value: &T, path: &Path) -> eros::Result<()>
 where
     T: Serialize,
 {
@@ -870,7 +813,7 @@ where
     temporary
         .persist(path)
         .map_err(|error| error.error)
-        .context_with(|| format!("commit JSON {}", path.display()))?;
+        .with_context(|| format!("commit JSON {}", path.display()))?;
     Ok(())
 }
 
@@ -887,7 +830,7 @@ impl Plan {
         workspace: PathBuf,
         review_directory: PathBuf,
         analysis: Vec<AnalyzedImage>,
-    ) -> rootcause::Result<Self> {
+    ) -> eros::Result<Self> {
         let mut grouped: BTreeMap<GroupKey, Vec<AnalyzedImage>> =
             BTreeMap::new();
         for image in analysis {
@@ -906,9 +849,10 @@ impl Plan {
             let metrics = group_metrics(&images);
             let representative_index =
                 representative_index(&images, metrics);
-            let representative_image = images
-                .get(representative_index)
-                .context("group has no representative")?;
+            let representative_image =
+                images.get(representative_index).ok_or_else(|| {
+                    eros::error!("group has no representative")
+                })?;
             let representative =
                 relative_to(&workspace, &representative_image.image.path)?;
             let recommendation = recipes_for_group(key, metrics);
@@ -920,12 +864,11 @@ impl Plan {
                     std::collections::btree_map::Entry::Occupied(
                         entry,
                     ) => {
-                        if entry.get() != &recipe {
-                            bail!(
-                                "recipe name {} has conflicting definitions",
-                                entry.key()
-                            );
-                        }
+                        eros::ensure!(
+                            entry.get() == &recipe,
+                            "recipe name {} has conflicting definitions",
+                            entry.key()
+                        );
                     }
                 }
             }
@@ -937,7 +880,7 @@ impl Plan {
                         &entry.image.path,
                     )
                 })
-                .collect::<rootcause::Result<Vec<_>>>()?;
+                .collect::<eros::Result<Vec<_>>>()?;
             let selected_recipe = recommendation.selected;
             let mut candidate_recipes = vec![selected_recipe.clone()];
             candidate_recipes.extend(recommendation.alternatives);
@@ -962,141 +905,139 @@ impl Plan {
         })
     }
 
-    fn read(path: &Path) -> rootcause::Result<Self> {
-        let raw = fs_err::read_to_string(path)
-            .context_with(|| format!("read plan {}", path.display()))?;
+    fn read(path: &Path) -> eros::Result<Self> {
+        let raw = fs_err::read_to_string(path).context("read plan")?;
         let plan = serde_json::from_str(&raw)
-            .context_with(|| format!("parse plan {}", path.display()))?;
+            .with_context(|| format!("parse plan {}", path.display()))?;
         Ok(plan)
     }
 
-    fn write(&self, path: &Path, replace: bool) -> rootcause::Result<()> {
-        if !replace && path.exists() {
-            bail!("refusing to replace existing plan {}", path.display());
-        }
+    fn recipe(&self, name: &str) -> eros::Result<&Recipe> {
+        self.recipes
+            .get(name)
+            .ok_or_else(|| eros::error!("unknown recipe {name}"))
+    }
+
+    fn write(&self, path: &Path, replace: bool) -> eros::Result<()> {
+        eros::ensure!(
+            replace || !path.exists(),
+            "refusing to replace existing plan {}",
+            path.display()
+        );
         write_json_atomic(self, path)
     }
 
-    fn validate(&self) -> rootcause::Result<()> {
-        if self.version != PLAN_VERSION {
-            bail!(
-                "plan version mismatch: expected {PLAN_VERSION}, got {}",
-                self.version
-            );
-        }
-        if !self.workspace.is_absolute() {
-            bail!("plan workspace must be absolute");
-        }
-        if !self.workspace.is_dir() {
-            bail!("plan workspace is not a directory");
-        }
-        if !self.review_directory.is_absolute() {
-            bail!("plan review directory must be absolute");
-        }
-        if self.review_directory == self.workspace
-            || self.workspace.starts_with(&self.review_directory)
-            || self
-                .review_directory
-                .starts_with(self.workspace.join(BACKUP_DIR_NAME))
-        {
-            bail!(
-                "plan review directory is unsafe: {}",
-                self.review_directory.display()
-            );
-        }
-        if self.groups.is_empty() {
-            bail!("plan has no groups");
-        }
-        if self.recipes.is_empty() {
-            bail!("plan has no recipes");
-        }
+    fn validate(&self) -> eros::Result<()> {
+        eros::ensure!(
+            self.version == PLAN_VERSION,
+            "plan version mismatch: expected {PLAN_VERSION}, got {}",
+            self.version
+        );
+        eros::ensure!(
+            self.workspace.is_absolute(),
+            "plan workspace must be absolute"
+        );
+        eros::ensure!(
+            self.workspace.is_dir(),
+            "plan workspace is not a directory"
+        );
+        eros::ensure!(
+            self.review_directory.is_absolute(),
+            "plan review directory must be absolute"
+        );
+        eros::ensure!(
+            self.review_directory != self.workspace
+                && !self.workspace.starts_with(&self.review_directory)
+                && !self
+                    .review_directory
+                    .starts_with(self.workspace.join(BACKUP_DIR_NAME)),
+            "plan review directory is unsafe: {}",
+            self.review_directory.display()
+        );
+        eros::ensure!(!self.groups.is_empty(), "plan has no groups");
+        eros::ensure!(!self.recipes.is_empty(), "plan has no recipes");
 
         for (name, recipe) in &self.recipes {
-            if !valid_id(name) {
-                bail!("invalid recipe id: {name}");
-            }
+            eros::ensure!(valid_id(name), "invalid recipe id: {name}");
             validate_automation_recipe(name, recipe)?;
         }
 
         let mut group_ids = BTreeSet::new();
         let mut paths = BTreeSet::new();
         for group in &self.groups {
-            if !valid_id(&group.id) {
-                bail!("invalid group id: {}", group.id);
-            }
-            if !group_ids.insert(&group.id) {
-                bail!("duplicate group id: {}", group.id);
-            }
-            if group.files.is_empty() {
-                bail!("group {} has no files", group.id);
-            }
-            if !group
-                .files
-                .iter()
-                .any(|file| file.path == group.representative)
-            {
-                bail!("group {} representative is not a member", group.id);
-            }
+            eros::ensure!(
+                valid_id(&group.id),
+                "invalid group id: {}",
+                group.id
+            );
+            eros::ensure!(
+                group_ids.insert(&group.id),
+                "duplicate group id: {}",
+                group.id
+            );
+            eros::ensure!(
+                !group.files.is_empty(),
+                "group {} has no files",
+                group.id
+            );
+            eros::ensure!(
+                group
+                    .files
+                    .iter()
+                    .any(|file| file.path == group.representative),
+                "group {} representative is not a member",
+                group.id
+            );
 
-            if group.candidate_recipes.is_empty() {
-                bail!("group {} has no candidate recipes", group.id);
-            }
+            eros::ensure!(
+                !group.candidate_recipes.is_empty(),
+                "group {} has no candidate recipes",
+                group.id
+            );
             let mut referenced_recipes = BTreeSet::new();
             for name in &group.candidate_recipes {
-                if !referenced_recipes.insert(name) {
-                    bail!(
-                        "group {} references recipe {name} more than once",
-                        group.id
-                    );
-                }
-                if !self.recipes.contains_key(name) {
-                    bail!(
-                        "group {} references unknown recipe {name}",
-                        group.id
-                    );
-                }
-            }
-            if !referenced_recipes.contains(&group.selected_recipe) {
-                bail!(
-                    "group {} selects recipe {} outside its candidates",
-                    group.id,
-                    group.selected_recipe
+                eros::ensure!(
+                    referenced_recipes.insert(name),
+                    "group {} references recipe {name} more than once",
+                    group.id
+                );
+                eros::ensure!(
+                    self.recipes.contains_key(name),
+                    "group {} references unknown recipe {name}",
+                    group.id
                 );
             }
+            eros::ensure!(
+                referenced_recipes.contains(&group.selected_recipe),
+                "group {} selects recipe {} outside its candidates",
+                group.id,
+                group.selected_recipe
+            );
 
             for file in &group.files {
                 validate_relative_path(&file.path)?;
-                if !paths.insert(&file.path) {
-                    bail!(
-                        "image appears in more than one group: {}",
-                        file.path.display()
-                    );
-                }
-                let format = ImageFormat::from_path(&file.path)
-                    .context_with(|| {
-                        format!(
-                            "unsupported planned image {}",
-                            file.path.display()
-                        )
-                    })?;
+                eros::ensure!(
+                    paths.insert(&file.path),
+                    "image appears in more than one group: {}",
+                    file.path.display()
+                );
+                let format = file.format()?;
                 for name in group.recipe_names() {
-                    self.recipes
-                        .get(name)
-                        .context("recipe reference was validated")?
-                        .validate_for(format)
-                        .context_with(|| {
+                    self.recipe(name)?.validate_for(format).with_context(
+                        || {
                             format!(
                                 "recipe {name} cannot process {}",
                                 file.path.display()
                             )
-                        })?;
+                        },
+                    )?;
                 }
             }
         }
         Ok(())
     }
 
-    fn validate_source_metadata(&self) -> rootcause::Result<()> {
+    fn validate_source_metadata(&self) -> eros::Result<()> {
         for group in &self.groups {
             for file in &group.files {
                 self.resolve_planned_source(file)?;
@@ -1108,7 +1049,7 @@ impl Plan {
     fn resolve_planned_source(
         &self,
         file: &PlannedFile,
-    ) -> rootcause::Result<PathBuf> {
+    ) -> eros::Result<PathBuf> {
         let source = self.workspace.join(&file.path);
         if file.matches_metadata(&source)? {
             return Ok(source);
@@ -1117,7 +1058,7 @@ impl Plan {
         if file.matches_metadata(&backup)? {
             return Ok(backup);
         }
-        bail!(
+        eros::bail!(
             "{} changed or disappeared since the plan was generated (backup metadata also does not match)",
             file.path.display()
         )
@@ -1127,25 +1068,36 @@ impl Plan {
 fn validate_automation_recipe(
     name: &str,
     recipe: &Recipe,
-) -> rootcause::Result<()> {
+) -> eros::Result<()> {
     let input_formats = recipe
         .first_input_formats()
-        .context_with(|| format!("recipe {name} has no steps"))?;
-    if input_formats.is_empty() {
-        bail!("recipe {name} accepts no input formats");
-    }
+        .ok_or_else(|| eros::error!("recipe {name} has no steps"))?;
+    eros::ensure!(
+        !input_formats.is_empty(),
+        "recipe {name} accepts no input formats"
+    );
     for format in input_formats {
         let output = recipe
             .validate_for(*format)
-            .context_with(|| format!("invalid recipe {name}"))?;
-        if !matches!(output, ImageFormat::AVIF | ImageFormat::JXL) {
-            bail!("automation recipe {name} must end in AVIF or JXL");
-        }
+            .with_context(|| format!("invalid recipe {name}"))?;
+        eros::ensure!(
+            matches!(output, ImageFormat::AVIF | ImageFormat::JXL),
+            "automation recipe {name} must end in AVIF or JXL"
+        );
     }
     Ok(())
 }
 
 impl PlanGroup {
+    fn representative(&self) -> eros::Result<&PlannedFile> {
+        self.files
+            .iter()
+            .find(|file| file.path == self.representative)
+            .ok_or_else(|| {
+                eros::error!("representative is absent from its group")
+            })
+    }
+
     fn recipe_names(&self) -> impl Iterator<Item = &String> {
         std::iter::once(&self.selected_recipe).chain(
             self.candidate_recipes
@@ -1156,10 +1108,15 @@ impl PlanGroup {
 }
 
 impl PlannedFile {
-    fn from_path(
-        path: PathBuf,
-        absolute: &Path,
-    ) -> rootcause::Result<Self> {
+    fn format(&self) -> eros::Result<ImageFormat> {
+        ImageFormat::from_path(&self.path).ok_or_else(|| {
+            eros::error!(
+                "unsupported planned image {}",
+                self.path.display()
+            )
+        })
+    }
+    fn from_path(path: PathBuf, absolute: &Path) -> eros::Result<Self> {
         let metadata = fs_err::metadata(absolute)?;
         let modified = metadata.modified()?.duration_since(UNIX_EPOCH)?;
         Ok(Self {
@@ -1170,7 +1127,7 @@ impl PlannedFile {
         })
     }
 
-    fn matches_metadata(&self, path: &Path) -> rootcause::Result<bool> {
+    fn matches_metadata(&self, path: &Path) -> eros::Result<bool> {
         let Ok(metadata) = fs_err::metadata(path) else {
             return Ok(false);
         };
@@ -1650,12 +1607,9 @@ fn feature_distance(
             / 100.0
 }
 
-fn relative_to(
-    workspace: &Path,
-    path: &Path,
-) -> rootcause::Result<PathBuf> {
+fn relative_to(workspace: &Path, path: &Path) -> eros::Result<PathBuf> {
     let relative = path.strip_prefix(workspace).map(Path::to_path_buf);
-    Ok(relative.context_with(|| {
+    Ok(relative.with_context(|| {
         format!(
             "{} is outside workspace {}",
             path.display(),
@@ -1664,22 +1618,18 @@ fn relative_to(
     })?)
 }
 
-fn validate_relative_path(path: &Path) -> rootcause::Result<()> {
-    if path.as_os_str().is_empty() {
-        bail!("empty image path");
-    }
-    if path.is_absolute() {
-        bail!("planned image path must be relative");
-    }
-    if !path
-        .components()
-        .all(|component| matches!(component, Component::Normal(_)))
-    {
-        bail!(
-            "planned image path contains traversal or special components: {}",
-            path.display()
-        );
-    }
+fn validate_relative_path(path: &Path) -> eros::Result<()> {
+    eros::ensure!(!path.as_os_str().is_empty(), "empty image path");
+    eros::ensure!(
+        !path.is_absolute(),
+        "planned image path must be relative"
+    );
+    eros::ensure!(
+        path.components()
+            .all(|component| matches!(component, Component::Normal(_))),
+        "planned image path contains traversal or special components: {}",
+        path.display()
+    );
     Ok(())
 }
 
@@ -1695,7 +1645,7 @@ fn valid_id(id: &str) -> bool {
 fn analysis_progress(
     length: usize,
     jobs: NonZeroU64,
-) -> rootcause::Result<ProgressBar> {
+) -> eros::Result<ProgressBar> {
     let progress = ProgressBar::new(u64::try_from(length)?);
     progress.set_style(
         ProgressStyle::with_template(
@@ -1902,8 +1852,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_numbers_survive_javascript_editors()
-    -> rootcause::Result<()> {
+    fn metadata_numbers_survive_javascript_editors() -> eros::Result<()> {
         const JS_MAX_SAFE_INTEGER: u64 = 0x001F_FFFF_FFFF_FFFF;
 
         let directory = tempfile::tempdir()?;
@@ -1918,9 +1867,9 @@ mod tests {
         );
 
         let mut value = serde_json::to_value(&metadata)?;
-        let object = value
-            .as_object_mut()
-            .context("planned file did not serialize as an object")?;
+        let object = value.as_object_mut().ok_or_else(|| {
+            eros::error!("planned file did not serialize as an object")
+        })?;
         assert!(!object.contains_key("modified_unix_ns"));
         object.insert(
             "unexpected".to_owned(),
@@ -1932,7 +1881,7 @@ mod tests {
 
     #[test]
     fn selected_recipe_can_change_without_rewriting_candidates()
-    -> rootcause::Result<()> {
+    -> eros::Result<()> {
         let directory = tempfile::tempdir()?;
         let safe = "safe".to_owned();
         let compact = "compact".to_owned();
@@ -2014,14 +1963,16 @@ mod tests {
 
     #[test]
     fn reviewed_artifact_requires_exact_source_and_recipe()
-    -> rootcause::Result<()> {
+    -> eros::Result<()> {
         let directory = tempfile::tempdir()?;
         let review = directory.path().join(REVIEW_DIR_NAME);
         let artifact_relative =
             PathBuf::from("001--group--page/01-selected--safe.avif");
         let artifact = review.join(&artifact_relative);
         fs_err::create_dir_all(
-            artifact.parent().context("artifact parent")?,
+            artifact
+                .parent()
+                .ok_or_else(|| eros::error!("artifact parent"))?,
         )?;
         fs_err::write(&artifact, b"encoded")?;
         let source_path = directory.path().join("page.png");
@@ -2091,7 +2042,7 @@ mod tests {
     }
 
     #[test]
-    fn unmanaged_review_requires_force() -> rootcause::Result<()> {
+    fn unmanaged_review_requires_force() -> eros::Result<()> {
         let directory = tempfile::tempdir()?;
         let output = directory.path().join(REVIEW_DIR_NAME);
         fs_err::create_dir_all(&output)?;
@@ -2111,7 +2062,7 @@ mod tests {
     }
 
     #[test]
-    fn completes_json_plans_and_directories() -> rootcause::Result<()> {
+    fn completes_json_plans_and_directories() -> eros::Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
         fs_err::write(root.join("imgo-plan.json"), "{}")?;
@@ -2146,7 +2097,7 @@ mod tests {
 
     #[test]
     fn completes_directories_only_for_directory_arguments()
-    -> rootcause::Result<()> {
+    -> eros::Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
         fs_err::write(root.join("imgo-plan.json"), "{}")?;

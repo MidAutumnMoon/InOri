@@ -1,10 +1,8 @@
+use eros::Context as _;
 use indicatif::ProgressBar;
 use indicatif::ProgressStyle;
 use ino_color::ceprintln;
 use ino_color::fg;
-use rootcause::Result;
-use rootcause::bail;
-use rootcause::prelude::ResultExt as _;
 
 use crate::lore::DecryptAction;
 use crate::lore::ENCRYPTED_PART_LEN;
@@ -23,22 +21,26 @@ use crate::lore::RPG_HEADER_LEN;
 pub fn decrypt(
     asset: &EncryptedAsset,
     method: &DecryptAction,
-) -> Result<()> {
+) -> eros::Result<()> {
     if matches!(method, DecryptAction::Light) && !asset.is_png() {
-        bail!("light mode only supports PNG, got {:?}", asset.kind());
+        eros::bail!(
+            "light mode only supports PNG, got {:?}",
+            asset.kind()
+        );
     }
 
     let mut content = fs_err::read(asset.path())?;
 
-    if content.len() < RPG_HEADER_LEN + ENCRYPTED_PART_LEN {
-        bail!("Insufficient data to decode");
-    }
-    if content
-        .get(..RPG_HEADER_LEN)
-        .is_none_or(|header| header != RPG_HEADER)
-    {
-        bail!("RPG Maker header mismatch");
-    }
+    eros::ensure!(
+        content.len() >= RPG_HEADER_LEN + ENCRYPTED_PART_LEN,
+        "Insufficient data to decode"
+    );
+    eros::ensure!(
+        content
+            .get(..RPG_HEADER_LEN)
+            .is_some_and(|header| header == RPG_HEADER),
+        "RPG Maker header mismatch"
+    );
 
     // Strip RPG header; the rest is the original file content
     // with its first 16 bytes XOR'd by the key.
@@ -75,7 +77,7 @@ pub fn decrypt(
 pub fn run(
     assets: &[EncryptedAsset],
     method: &DecryptAction,
-) -> Result<()> {
+) -> eros::Result<()> {
     use rayon::prelude::*;
 
     let pb = ProgressBar::new(assets.len() as u64);
@@ -87,38 +89,39 @@ pub fn run(
         .progress_chars("█▓░"),
     );
 
-    let errors: Vec<_> = assets
+    let failed = assets
         .par_iter()
-        .filter_map(|asset| match decrypt(asset, method) {
-            Ok(()) => {
-                pb.inc(1);
-                pb.set_message(
-                    asset.decrypted_path().display().to_string(),
-                );
-                None
-            }
-            Err(err) => {
-                pb.inc(1);
-                pb.suspend(|| {
-                    ceprintln!(
-                        fg::Red,
-                        "(err) {}: {err}",
-                        asset.path().display()
+        .filter(|asset| {
+            let result = decrypt(asset, method);
+            pb.inc(1);
+            match result {
+                Ok(()) => {
+                    pb.set_message(
+                        asset.decrypted_path().display().to_string(),
                     );
-                });
-                Some(err)
+                    false
+                }
+                Err(err) => {
+                    pb.suspend(|| {
+                        ceprintln!(
+                            fg::Red,
+                            "(err) {}: {err}",
+                            asset.path().display()
+                        );
+                    });
+                    true
+                }
             }
         })
-        .collect();
+        .count();
 
-    if errors.is_empty() {
+    if failed == 0 {
         pb.finish_with_message("done");
         Ok(())
     } else {
         pb.finish_and_clear();
-        bail!(
-            "{} of {} file(s) failed to decrypt",
-            errors.len(),
+        eros::bail!(
+            "{failed} of {} file(s) failed to decrypt",
             assets.len()
         )
     }

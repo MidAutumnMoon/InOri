@@ -11,6 +11,7 @@ repository.workspace = true
 
 [dependencies]
 bpaf.workspace = true
+eros.workspace = true
 fs-err.workspace = true
 hex = "0.4.3"
 indicatif.workspace = true
@@ -18,7 +19,6 @@ ino_color.workspace = true
 ino_tracing.workspace = true
 rayon.workspace = true
 rlimit = "0"
-rootcause.workspace = true
 serde_json.workspace = true
 tap.workspace = true
 tracing.workspace = true

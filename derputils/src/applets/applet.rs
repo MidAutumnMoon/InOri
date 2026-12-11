@@ -52,6 +52,10 @@ where
     match parser.run_inner(Args::from(args).set_name(name)) {
         Ok(invocation) => match effect(invocation) {
             Ok(exit_code) => exit_code,
+            #[expect(
+                clippy::use_debug,
+                reason = "eros renders context frames only via Debug"
+            )]
             Err(error) => {
                 eprintln!("{error:#?}");
                 ExitCode::FAILURE

@@ -2,9 +2,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::path::Path;
 
-use rootcause::bail;
-use rootcause::option_ext::OptionExt as _;
-use rootcause::prelude::ResultExt as _;
+use eros::Context as _;
 use serde::Deserialize;
 use serde::Serialize;
 use tempfile::Builder;
@@ -82,7 +80,7 @@ impl Step {
         }
     }
 
-    fn validate(&self) -> rootcause::Result<()> {
+    fn validate(&self) -> eros::Result<()> {
         match self {
             Self::Avif(step) => step.validate(),
             Self::Jxl(step) => step.validate(),
@@ -92,11 +90,7 @@ impl Step {
         }
     }
 
-    fn run(
-        &self,
-        input: &Path,
-        output: &Path,
-    ) -> rootcause::Result<Outcome> {
+    fn run(&self, input: &Path, output: &Path) -> eros::Result<Outcome> {
         match self {
             Self::Avif(step) => step.run(input, output),
             Self::Jxl(step) => step.run(input, output),
@@ -157,21 +151,18 @@ impl Recipe {
     pub fn validate_for(
         &self,
         input_format: ImageFormat,
-    ) -> rootcause::Result<ImageFormat> {
-        if self.steps.is_empty() {
-            bail!("recipe has no steps");
-        }
+    ) -> eros::Result<ImageFormat> {
+        eros::ensure!(!self.steps.is_empty(), "recipe has no steps");
         let mut format = input_format;
         for step in &self.steps {
             step.validate()
-                .context_with(|| format!("invalid {} step", step.id()))?;
-            if !step.input_formats().contains(&format) {
-                bail!(
-                    "{} does not accept {:?} input produced before it",
-                    step.id(),
-                    format
-                );
-            }
+                .with_context(|| format!("invalid {} step", step.id()))?;
+            eros::ensure!(
+                step.input_formats().contains(&format),
+                "{} does not accept {:?} input produced before it",
+                step.id(),
+                format
+            );
             format = step.output_format();
         }
         Ok(format)
@@ -197,7 +188,7 @@ impl Recipe {
         input: &Path,
         input_format: ImageFormat,
         output: &Path,
-    ) -> rootcause::Result<Outcome> {
+    ) -> eros::Result<Outcome> {
         self.validate_for(input_format)?;
 
         let mut current: Option<NamedTempFile> = None;
@@ -210,15 +201,12 @@ impl Recipe {
             let produced = if is_final {
                 None
             } else {
-                let extension =
-                    step.output_format()
-                        .primary_extension()
-                        .context("step output format has no extension")?;
+                let extension = step.output_format().primary_extension();
                 Some(
                     Builder::new()
                         .suffix(&format!(".{extension}"))
                         .tempfile()
-                        .context_with(|| {
+                        .with_context(|| {
                             format!(
                                 "create intermediate output for {}",
                                 step.id()
@@ -230,7 +218,7 @@ impl Recipe {
                 produced.as_ref().map_or(output, |temp| temp.path());
             match step
                 .run(input_path, target)
-                .context_with(|| format!("run {}", step.id()))?
+                .with_context(|| format!("run {}", step.id()))?
             {
                 Outcome::Skipped(reason) => {
                     return Ok(Outcome::Skipped(reason));
@@ -279,7 +267,7 @@ mod tests {
 
     #[test]
     #[expect(clippy::panic_in_result_fn, reason = "test assertions")]
-    fn a_declining_step_stops_the_recipe() -> rootcause::Result<()> {
+    fn a_declining_step_stops_the_recipe() -> eros::Result<()> {
         let directory = tempfile::tempdir()?;
         let source = directory.path().join("color.png");
         let output = directory.path().join("out.jxl");

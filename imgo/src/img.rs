@@ -28,8 +28,15 @@ impl ImageFormat {
     }
 
     #[must_use]
-    pub fn primary_extension(self) -> Option<&'static str> {
-        self.exts().first().copied()
+    pub const fn primary_extension(self) -> &'static str {
+        match self {
+            Self::PNG => "png",
+            Self::JPG => "jpg",
+            Self::WEBP => "webp",
+            Self::AVIF => "avif",
+            Self::JXL => "jxl",
+            Self::GIF => "gif",
+        }
     }
 
     /// Guess the picture format from a case-insensitive extension.

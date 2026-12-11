@@ -5,8 +5,6 @@ use bpaf::construct;
 use bpaf::long;
 use bpaf::short;
 use image::RgbaImage;
-use rootcause::Result;
-use rootcause::bail;
 
 use crate::img::ImageFormat;
 use crate::tomato::scramble_image;
@@ -61,15 +59,19 @@ impl Tomato {
     ///
     /// Returns an error if neither or both of `--encrypt` / `--decrypt`
     /// are set.
-    pub fn mode(&self) -> Result<bool> {
+    pub fn mode(&self) -> eros::Result<bool> {
         match (self.encrypt, self.decrypt) {
             (true, false) => Ok(true),
             (false, true) => Ok(false),
             (false, false) => {
-                bail!("Exactly one of --encrypt / --decrypt is required")
+                eros::bail!(
+                    "Exactly one of --encrypt / --decrypt is required"
+                )
             }
             (true, true) => {
-                bail!("--encrypt and --decrypt are mutually exclusive")
+                eros::bail!(
+                    "--encrypt and --decrypt are mutually exclusive"
+                )
             }
         }
     }
@@ -105,7 +107,7 @@ impl Meta for Tomato {
 }
 
 impl Pixel for Tomato {
-    fn transform(&self, img: &mut RgbaImage) -> Result<()> {
+    fn transform(&self, img: &mut RgbaImage) -> eros::Result<()> {
         let encrypt = self.mode()?;
         scramble_image(img, self.key, encrypt)
     }

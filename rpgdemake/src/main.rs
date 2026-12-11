@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::str::FromStr;
 
 use bpaf::OptionParser;
@@ -7,10 +8,7 @@ use bpaf::Parser as _;
 use bpaf::construct;
 use bpaf::long;
 use bpaf::positional;
-use rootcause::Result;
-use rootcause::bail;
-use rootcause::option_ext::OptionExt as _;
-use rootcause::prelude::ResultExt as _;
+use eros::Context as _;
 use tap::Pipe as _;
 use tracing::debug;
 
@@ -33,7 +31,7 @@ enum Mode {
 impl FromStr for Mode {
     type Err = String;
 
-    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "light" => Ok(Self::Light),
             "full" => Ok(Self::Full),
@@ -78,8 +76,22 @@ fn cli() -> OptionParser<CliOpts> {
         .version(env!("CARGO_PKG_VERSION"))
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let _log_guard = ino_tracing::init_tracing_subscriber();
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        #[expect(
+            clippy::use_debug,
+            reason = "eros renders context frames only via Debug"
+        )]
+        Err(error) => {
+            eprintln!("{error:#?}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> eros::Result<()> {
     rlimit::increase_nofile_limit(u64::MAX)?;
 
     let cliopts = cli().run();
@@ -88,22 +100,19 @@ fn main() -> Result<()> {
 
     let root = &cliopts.game_dir;
 
-    if !root.is_dir() {
-        bail!("{} is not a directory", root.display());
-    }
-    if !fs_err::exists(root.join("locales"))? {
-        bail!(
-            "Game folder doesn't contain necessary files to be recognized \
-            as a RPG Maker game. Maybe the directory is wrong, \
-            it's not a RPG Maker MV/MZ game, or the files are packed into the exe."
-        );
-    }
+    eros::ensure!(root.is_dir(), "{} is not a directory", root.display());
+    eros::ensure!(
+        fs_err::exists(root.join("locales"))?,
+        "Game folder doesn't contain necessary files to be recognized \
+         as a RPG Maker game. Maybe the directory is wrong, \
+         it's not a RPG Maker MV/MZ game, or the files are packed into the exe."
+    );
 
     // Collect encrypted files
 
     debug!(?cliopts.mode, "collect files to decrypt");
 
-    let assets = find(root, cliopts.mode)?;
+    let assets = find(root, cliopts.mode);
 
     debug!(?assets, "found files");
 
@@ -111,18 +120,18 @@ fn main() -> Result<()> {
 
     let method = match cliopts.mode {
         Mode::Full => {
-            let system_json = find_system_json(root)
-                .context("Failed to locate System.json")?
-                .context("System.json not found in game directory")?;
+            let system_json = find_system_json(root)?;
 
             debug!(?system_json, "read encryption key from System.json");
 
             let key = fs_err::read_to_string(system_json)?
                 .pipe_as_ref(key::Key::parse_json)?
-                .context(
-                    "System.json does not contain encryption key, \
-                     maybe assets are not encrypted?",
-                )?;
+                .ok_or_else(|| {
+                    eros::error!(
+                        "System.json does not contain encryption key, \
+                         maybe assets are not encrypted?"
+                    )
+                })?;
 
             DecryptAction::Full(key)
         }
@@ -131,9 +140,7 @@ fn main() -> Result<()> {
 
     debug!(?method);
 
-    task::run(&assets, &method)?;
-
-    Ok(())
+    task::run(&assets, &method)
 }
 
 /// Find encrypted assets under `toplevel` according to `mode`.
@@ -141,10 +148,10 @@ fn main() -> Result<()> {
 /// - `Mode::Light`: only encrypted PNG files (`.rpgmvp` / `.png_`).
 /// - `Mode::Full`: all encrypted RPG Maker asset types.
 #[tracing::instrument]
-fn find(toplevel: &Path, mode: Mode) -> Result<Vec<EncryptedAsset>> {
-    let assets = walkdir::WalkDir::new(toplevel)
+fn find(toplevel: &Path, mode: Mode) -> Vec<EncryptedAsset> {
+    walkdir::WalkDir::new(toplevel)
         .into_iter()
-        .filter_map(std::result::Result::ok)
+        .filter_map(Result::ok)
         .filter(|entry| !entry.file_type().is_dir())
         .filter_map(|entry| {
             let asset = EncryptedAsset::new(entry.path().to_owned())?;
@@ -153,9 +160,7 @@ fn find(toplevel: &Path, mode: Mode) -> Result<Vec<EncryptedAsset>> {
                 Mode::Light | Mode::Full => Some(asset),
             }
         })
-        .collect();
-
-    Ok(assets)
+        .collect()
 }
 
 /// Locate `System.json` anywhere under `root`.
@@ -163,14 +168,14 @@ fn find(toplevel: &Path, mode: Mode) -> Result<Vec<EncryptedAsset>> {
 /// FOOTGUN: returns the *first* match, which may not be the game's
 /// System.json if other files share that name (e.g. bundled plugins).
 #[tracing::instrument]
-fn find_system_json(root: &Path) -> Result<Option<PathBuf>> {
+fn find_system_json(root: &Path) -> eros::Result<PathBuf> {
     for entry in walkdir::WalkDir::new(root) {
-        let entry = entry?;
+        let entry = entry.context("Failed to locate System.json")?;
         if !entry.file_type().is_dir()
             && entry.file_name() == "System.json"
         {
-            return Ok(Some(entry.path().to_owned()));
+            return Ok(entry.into_path());
         }
     }
-    Ok(None)
+    eros::bail!("System.json not found in game directory")
 }
