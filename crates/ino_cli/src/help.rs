@@ -1,6 +1,7 @@
 use ino_color::AnsiSgr as _;
 use ino_color::fg;
 use ino_color::style;
+use unicode_width::UnicodeWidthStr as _;
 
 use crate::ANSI_RESET;
 use crate::COMPLETION_ABOUT;
@@ -209,7 +210,7 @@ struct HelpRow {
 fn write_rows(writer: &mut HelpWriter, rows: &[HelpRow]) {
     let width = rows
         .iter()
-        .map(|row| row.syntax.len())
+        .map(|row| row.syntax.width())
         .max()
         .unwrap_or(0);
     for row in rows {
@@ -226,7 +227,7 @@ fn write_rows(writer: &mut HelpWriter, rows: &[HelpRow]) {
 
         if !detail.is_empty() {
             let padding =
-                width.saturating_sub(row.syntax.len()) + COLUMN_GAP;
+                width.saturating_sub(row.syntax.width()) + COLUMN_GAP;
             for _ in 0..padding {
                 writer.push_plain(" ");
             }

@@ -3,6 +3,8 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
+use indoc::formatdoc;
+
 use crate::COMPLETION_ABOUT;
 use crate::COMPLETION_COMMAND;
 use crate::HELP_FLAG;
@@ -37,20 +39,18 @@ pub fn format_script(names: &[&str], shell: Shell) -> String {
 
     match shell {
         Shell::Bash => {
-            push_fmt(
-                &mut script,
-                format_args!(
-                    "_ino_cli_complete_{function_suffix}() {{\n    \
-                     local IFS=$'\\n'\n    \
-                     local out\n    \
-                     out=$(_INO_CLI_COMPLETE=bash \"${{COMP_WORDS[@]:0:COMP_CWORD+1}}\" 2>/dev/null) || return 0\n    \
-                     COMPREPLY=()\n    \
-                     while IFS= read -r line; do\n        \
-                         [ -n \"$line\" ] && COMPREPLY+=(\"${{line%%$'\\t'*}}\")\n    \
-                     done <<< \"$out\"\n\
-                     }}\n"
-                ),
-            );
+            let bash = formatdoc! {r#"
+                _ino_cli_complete_{function_suffix}() {{
+                    local IFS=$'\n'
+                    local out
+                    out=$(_INO_CLI_COMPLETE=bash "${{COMP_WORDS[@]:0:COMP_CWORD+1}}" 2>/dev/null) || return 0
+                    COMPREPLY=()
+                    while IFS= read -r line; do
+                        [ -n "$line" ] && COMPREPLY+=("${{line%%$'\t'*}}")
+                    done <<< "$out"
+                }}
+            "#};
+            script.push_str(&bash);
             for name in names {
                 push_fmt(
                     &mut script,
@@ -62,42 +62,38 @@ pub fn format_script(names: &[&str], shell: Shell) -> String {
         }
         Shell::Zsh => {
             let joined = names.join(" ");
-            push_fmt(&mut script, format_args!("#compdef {joined}\n"));
-            push_fmt(
-                &mut script,
-                format_args!(
-                    "_ino_cli_complete_{function_suffix}() {{\n    \
-                     local -a raw entries\n    \
-                     local line val desc\n    \
-                     raw=(\"${{(@f)$(_INO_CLI_COMPLETE=zsh \"${{(@)words[1,CURRENT]}}\" 2>/dev/null)}}\")\n    \
-                     for line in \"${{raw[@]}}\"; do\n        \
-                         [[ -z \"$line\" ]] && continue\n        \
-                         if [[ \"$line\" == *$'\\t'* ]]; then\n            \
-                             val=\"${{line%%$'\\t'*}}\"\n            \
-                             desc=\"${{line#*$'\\t'}}\"\n            \
-                             entries+=(\"${{val}}:${{desc}}\")\n        \
-                         else\n            \
-                             entries+=(\"${{line}}\")\n        \
-                         fi\n    \
-                     done\n    \
-                     _describe 'values' entries\n\
-                     }}\n\
-                     compdef _ino_cli_complete_{function_suffix} {joined}\n"
-                ),
-            );
+            let zsh = formatdoc! {r#"
+                #compdef {joined}
+                _ino_cli_complete_{function_suffix}() {{
+                    local -a raw entries
+                    local line val desc
+                    raw=("${{(@f)$(_INO_CLI_COMPLETE=zsh "${{(@)words[1,CURRENT]}}" 2>/dev/null)}}")
+                    for line in "${{raw[@]}}"; do
+                        [[ -z "$line" ]] && continue
+                        if [[ "$line" == *$'\t'* ]]; then
+                            val="${{line%%$'\t'*}}"
+                            desc="${{line#*$'\t'}}"
+                            entries+=("${{val}}:${{desc}}")
+                        else
+                            entries+=("${{line}}")
+                        fi
+                    done
+                    _describe 'values' entries
+                }}
+                compdef _ino_cli_complete_{function_suffix} {joined}
+            "#};
+            script.push_str(&zsh);
         }
         Shell::Fish => {
-            push_fmt(
-                &mut script,
-                format_args!(
-                    "function _ino_cli_complete_{function_suffix}\n    \
-                     set -l tokens (commandline -opc)\n    \
-                     set -l current (commandline -ct)\n    \
-                     set -l rest $tokens[2..]\n    \
-                     _INO_CLI_COMPLETE=fish $tokens[1] $rest \"$current\" 2>/dev/null\n\
-                     end\n"
-                ),
-            );
+            let fish = formatdoc! {r#"
+                function _ino_cli_complete_{function_suffix}
+                    set -l tokens (commandline -opc)
+                    set -l current (commandline -ct)
+                    set -l rest $tokens[2..]
+                    _INO_CLI_COMPLETE=fish $tokens[1] $rest "$current" 2>/dev/null
+                end
+            "#};
+            script.push_str(&fish);
             for name in names {
                 push_fmt(
                     &mut script,
@@ -109,24 +105,22 @@ pub fn format_script(names: &[&str], shell: Shell) -> String {
         }
         Shell::Elvish => {
             for name in names {
-                push_fmt(
-                    &mut script,
-                    format_args!(
-                        "set edit:completion:arg-completer[{name}] = {{ |@args|\n    \
-                         var rest = $args[1..]\n    \
-                         var @lines = (E:_INO_CLI_COMPLETE=elvish {name} $@rest)\n    \
-                         use str\n    \
-                         for line $lines {{\n        \
-                             var @parts = (str:split \"\\t\" $line)\n        \
-                             try {{\n            \
-                                 edit:complex-candidate $parts[0] &display=(printf \"%-20s %s\" $parts[0] $parts[1])\n        \
-                             }} catch {{\n            \
-                                 edit:complex-candidate $line\n        \
-                             }}\n    \
-                         }}\n\
-                         }}\n"
-                    ),
-                );
+                let elvish = formatdoc! {r#"
+                    set edit:completion:arg-completer[{name}] = {{ |@args|
+                        var rest = $args[1..]
+                        var @lines = (E:_INO_CLI_COMPLETE=elvish {name} $@rest)
+                        use str
+                        for line $lines {{
+                            var @parts = (str:split "\t" $line)
+                            try {{
+                                edit:complex-candidate $parts[0] &display=(printf "%-20s %s" $parts[0] $parts[1])
+                            }} catch {{
+                                edit:complex-candidate $line
+                            }}
+                        }}
+                    }}
+                "#};
+                script.push_str(&elvish);
             }
         }
     }

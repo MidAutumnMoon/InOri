@@ -1303,7 +1303,7 @@ fn best_fuzzy_match(
     };
     let mut best_match: Option<(usize, &'static str)> = None;
     for candidate in candidates {
-        let distance = levenshtein(input, candidate);
+        let distance = strsim::levenshtein(input, candidate);
         if distance <= max_distance
             && best_match.is_none_or(|(previous_distance, _)| {
                 distance < previous_distance
@@ -1313,44 +1313,4 @@ fn best_fuzzy_match(
         }
     }
     best_match.map(|(_, name)| name)
-}
-
-fn levenshtein(left: &str, right: &str) -> usize {
-    let right_characters: Vec<char> = right.chars().collect();
-    let mut previous_row: Vec<usize> =
-        (0..=right_characters.len()).collect();
-    let mut current_row = vec![0_usize; right_characters.len() + 1];
-
-    for (left_index, left_char) in left.chars().enumerate() {
-        if let Some(first_cell) = current_row.first_mut() {
-            *first_cell = left_index + 1;
-        }
-        for (right_index, &right_char) in
-            right_characters.iter().enumerate()
-        {
-            let substitution_cost = usize::from(left_char != right_char);
-            let delete_cost = previous_row
-                .get(right_index + 1)
-                .copied()
-                .unwrap_or(0)
-                + 1;
-            let insert_cost = current_row
-                .get(right_index)
-                .copied()
-                .unwrap_or(0)
-                + 1;
-            let replace_cost = previous_row
-                .get(right_index)
-                .copied()
-                .unwrap_or(0)
-                + substitution_cost;
-            if let Some(cell) = current_row.get_mut(right_index + 1) {
-                *cell = delete_cost
-                    .min(insert_cost)
-                    .min(replace_cost);
-            }
-        }
-        std::mem::swap(&mut previous_row, &mut current_row);
-    }
-    previous_row.last().copied().unwrap_or(0)
 }
