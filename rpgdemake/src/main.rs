@@ -1,14 +1,11 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::str::FromStr;
 
-use bpaf::OptionParser;
-use bpaf::Parser as _;
-use bpaf::construct;
-use bpaf::long;
-use bpaf::positional;
 use eros::Context as _;
+use ino_cli as cli;
+use ino_cli::Choice;
+use ino_cli::Cmd;
 use tap::Pipe as _;
 use tracing::debug;
 
@@ -20,7 +17,7 @@ use lore::DecryptAction;
 use lore::EncryptedAsset;
 
 /// Decrypt mode.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     /// Decrypt PNG images only, without needing the encryption key.
     Light,
@@ -28,27 +25,9 @@ enum Mode {
     Full,
 }
 
-impl FromStr for Mode {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "light" => Ok(Self::Light),
-            "full" => Ok(Self::Full),
-            other => Err(format!(
-                "expected one of `light`, `full`, got `{other}`"
-            )),
-        }
-    }
-}
-
-impl std::fmt::Display for Mode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Light => "light",
-            Self::Full => "full",
-        })
-    }
+impl Choice for Mode {
+    const VARIANTS: &'static [(&'static str, Self)] =
+        &[("light", Self::Light), ("full", Self::Full)];
 }
 
 /// A simple CLI tool for batch decrypting RPG Maker MV/MZ assets.
@@ -61,24 +40,28 @@ struct CliOpts {
     game_dir: PathBuf,
 }
 
-#[must_use]
-fn cli() -> OptionParser<CliOpts> {
-    let mode = long("mode")
-        .argument::<Mode>("MODE")
-        .help("Decryption mode: `light` restores PNG headers only, `full` all assets")
-        .fallback(Mode::Light)
-        .display_fallback();
-    let game_dir = positional::<PathBuf>("GAME_DIR")
-        .help("Path to the directory containing the game");
-    construct!(CliOpts { mode, game_dir })
-        .to_options()
-        .descr("A simple CLI tool for batch decrypting RPG Maker MV/MZ assets")
+fn cli() -> Cmd<CliOpts> {
+    Cmd::new("rpgdemake")
+        .about("A simple CLI tool for batch decrypting RPG Maker MV/MZ assets")
         .version(env!("CARGO_PKG_VERSION"))
+        .with_completion_cmd()
+        .parser(cli::fields!(CliOpts {
+            mode: cli::opt::<Mode>("mode", "MODE")
+                .help("Decryption mode: `light` restores PNG headers only, `full` all assets")
+                .default(Mode::Light),
+            game_dir: cli::pos::<PathBuf>("GAME_DIR")
+                .help("Path to the directory containing the game"),
+        }))
 }
 
 fn main() -> ExitCode {
     let _log_guard = ino_tracing::init_tracing_subscriber();
-    match run() {
+    let cliopts = match cli().parse_env() {
+        Ok(opts) => opts,
+        Err(early) => return early.emit(),
+    };
+
+    match run(&cliopts) {
         Ok(()) => ExitCode::SUCCESS,
         #[expect(
             clippy::use_debug,
@@ -91,10 +74,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> eros::Result<()> {
+fn run(cliopts: &CliOpts) -> eros::Result<()> {
     rlimit::increase_nofile_limit(u64::MAX)?;
-
-    let cliopts = cli().run();
 
     debug!(?cliopts);
 
@@ -108,15 +89,11 @@ fn run() -> eros::Result<()> {
          it's not a RPG Maker MV/MZ game, or the files are packed into the exe."
     );
 
-    // Collect encrypted files
-
     debug!(?cliopts.mode, "collect files to decrypt");
 
     let assets = find(root, cliopts.mode);
 
     debug!(?assets, "found files");
-
-    // Build decrypt method
 
     let method = match cliopts.mode {
         Mode::Full => {
@@ -178,4 +155,40 @@ fn find_system_json(root: &Path) -> eros::Result<PathBuf> {
         }
     }
     eros::bail!("System.json not found in game directory")
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test assertions")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_to_light_mode() {
+        let opts = cli().parse_args(["/tmp/game"]).unwrap();
+        assert_eq!(opts.mode, Mode::Light);
+        assert_eq!(opts.game_dir, PathBuf::from("/tmp/game"));
+    }
+
+    #[test]
+    fn parses_mode_before_or_after_positional() {
+        let before = cli()
+            .parse_args(["--mode", "full", "/tmp/game"])
+            .unwrap();
+        assert_eq!(before.mode, Mode::Full);
+        assert_eq!(before.game_dir, PathBuf::from("/tmp/game"));
+
+        let after = cli()
+            .parse_args(["/tmp/game", "--mode", "full"])
+            .unwrap();
+        assert_eq!(after.mode, Mode::Full);
+        assert_eq!(after.game_dir, PathBuf::from("/tmp/game"));
+    }
+
+    #[test]
+    fn rejects_unknown_mode() {
+        let err = cli()
+            .parse_args(["--mode", "invalid", "/tmp/game"])
+            .unwrap_err();
+        assert!(err.is_stderr());
+    }
 }

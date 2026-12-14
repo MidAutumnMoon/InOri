@@ -18,6 +18,7 @@ InOri is a Rust workspace monorepo containing CLI tools and shared utility crate
 
 | Crate         | Description                                                                |
 | ------------- | -------------------------------------------------------------------------- |
+| `ino_cli`     | Schema-first CLI argument parser                                           |
 | `ino_color`   | Terminal coloring with type-level color/style selection                    |
 | `ino_iter`    | Iterator extension traits                                                  |
 | `ino_path`    | Path utilities (executable detection, etc.)                                |
@@ -29,7 +30,7 @@ InOri is a Rust workspace monorepo containing CLI tools and shared utility crate
 - Use [`eros`](https://docs.rs/eros/) for application, and [`thiserror`](https://docs.rs/thiserror/) for library. Avoid `unwrap()` and `panic` outside tests.
 - Use [`indoc`](https://docs.rs/indoc/) for multi-line strings.
 - Use `tracing` for logging.
-- Use `bpaf` to handle CLI parsing. For experience and gotchas on using bpaf, see [`.ai/bpaf.md`](./.ai/bpaf.md).
+- Use `ino_cli` to handle CLI parsing.
 
 ## Verify Changes
 

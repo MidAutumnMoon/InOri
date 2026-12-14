@@ -1,13 +1,5 @@
-use std::fmt;
-use std::process::Command;
 use std::process::ExitCode;
-use std::str::FromStr;
 
-use bpaf::OptionParser;
-use bpaf::Parser as _;
-use bpaf::construct;
-use bpaf::positional;
-use eros::Context as _;
 use imgo::automation::PlanOpts;
 use imgo::automation::RunOpts;
 use imgo::automation::create_plan;
@@ -30,8 +22,9 @@ use imgo::transcoder::magick::clean_scan_cli;
 use imgo::transcoder::magick::denoise_cli;
 use imgo::transcoder::tomato::Tomato;
 use imgo::transcoder::tomato::cli as tomato_cli;
+use ino_cli as cli;
+use ino_cli::Cmd;
 use rlimit::Resource;
-use tracing::debug;
 use tracing::warn;
 
 /// Content-aware image planning, review, and batch conversion.
@@ -67,168 +60,69 @@ enum CliOpts {
 
     /// 番茄图: scramble/descramble via a Gilbert-curve pixel permutation.
     Tomato { tomato: Tomato, shared: SharedOpts },
-
-    /// Generate shell completion.
-    Completion { shell: Shell },
-}
-
-/// Target shell for completion script generation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shell {
-    Bash,
-    Zsh,
-    Fish,
-    Elvish,
-}
-
-impl Shell {
-    /// Canonical shell name, shared by `Display` and `FromStr`.
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Bash => "bash",
-            Self::Zsh => "zsh",
-            Self::Fish => "fish",
-            Self::Elvish => "elvish",
-        }
-    }
-}
-
-impl fmt::Display for Shell {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for Shell {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "bash" => Ok(Self::Bash),
-            "zsh" => Ok(Self::Zsh),
-            "fish" => Ok(Self::Fish),
-            "elvish" => Ok(Self::Elvish),
-            other => Err(format!(
-                "expected one of `bash`, `zsh`, `fish`, `elvish`, got `{other}`"
-            )),
-        }
-    }
-}
-
-/// bpaf exposes no public completion-script generation API; the script is
-/// produced by a hidden `--bpaf-complete-style-<shell>` flag handled inside
-/// the parser. Re-exec the current binary with that flag and print the
-/// captured script. Generation and runtime completion use separate flags, so
-/// the generated script never regenerates itself.
-fn run_completion(shell: Shell) -> eros::Result<()> {
-    let executable = std::env::current_exe()
-        .context("resolve the current executable")?;
-    let flag = format!("--bpaf-complete-style-{}", shell.as_str());
-    let output = Command::new(&executable)
-        .arg(&flag)
-        .output()
-        .context("re-run the current executable to generate completion")?;
-    eros::ensure!(
-        output.status.success(),
-        "completion generation failed (exit {:?}):\n{}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let script = String::from_utf8(output.stdout)
-        .context("completion output is not valid UTF-8")?;
-    print!("{script}");
-    Ok(())
 }
 
 #[must_use]
-fn cli() -> OptionParser<CliOpts> {
-    let plan = plan_cli()
-        .to_options()
-        .descr(
-            "Phase 1: classify, encode review candidates, then stop for \
-             selection.",
-        )
-        .command("plan")
-        .map(CliOpts::Plan);
-    let run = run_cli()
-        .to_options()
-        .descr(
-            "Phase 2: apply selected recipes, reusing reviewed \
-             representative bytes.",
-        )
-        .command("run")
-        .map(CliOpts::Run);
-    let avif = {
-        let transcoder = avif_cli();
-        let shared = shared_cli();
-        construct!(CliOpts::Avif { transcoder, shared })
-            .to_options()
-            .descr("Directly encode discovered pictures to AVIF.")
-            .command("avif")
-            .short('a')
-    };
-    let jxl = {
-        let transcoder = jxl_cli();
-        let shared = shared_cli();
-        construct!(CliOpts::Jxl { transcoder, shared })
-            .to_options()
-            .descr(
-                "Directly encode discovered pictures to mathematically \
-                 lossless JXL.",
-            )
-            .command("jxl")
-            .short('j')
-    };
-    let denoise = {
-        let transcoder = denoise_cli();
-        let shared = shared_cli();
-        construct!(CliOpts::Denoise { transcoder, shared })
-            .to_options()
-            .descr(
-                "Apply one `ImageMagick` denoise operation and emit PNG.",
-            )
-            .command("denoise")
-            .short('d')
-    };
-    let clean_scan = {
-        let transcoder = clean_scan_cli();
-        let shared = shared_cli();
-        construct!(CliOpts::CleanScan { transcoder, shared })
-            .to_options()
-            .descr(
-                "Convert near-bilevel manga scans to 2-bit Floyd-Steinberg \
-                 PNG. Color pages are skipped.",
-            )
-            .command("clean-scan")
-            .short('c')
-    };
-    let tomato = {
-        let tomato = tomato_cli();
-        let shared = shared_cli();
-        construct!(CliOpts::Tomato { tomato, shared })
-            .to_options()
-            .descr(
-                "番茄图: scramble/descramble via a Gilbert-curve pixel \
-                 permutation.",
-            )
-            .command("tomato")
-            .short('t')
-    };
-    let completion = {
-        let shell = positional::<Shell>("SHELL")
-            .help("Target shell: bash, zsh, fish, elvish");
-        construct!(CliOpts::Completion { shell })
-            .to_options()
-            .descr("Generate shell completion.")
-            .command("completion")
-    };
-
-    construct!([
-        plan, run, avif, jxl, denoise, clean_scan, tomato, completion,
-    ])
-    .to_options()
-    .descr("Content-aware image planning, review, and batch conversion.")
-    .version(env!("CARGO_PKG_VERSION"))
+fn cli() -> Cmd<CliOpts> {
+    Cmd::new("i")
+        .about("Content-aware image planning, review, and batch conversion.")
+        .version(env!("CARGO_PKG_VERSION"))
+        .with_completion_cmd()
+        .parser(cli::subcommands([
+            Cmd::new("plan")
+                .about(
+                    "Phase 1: classify, encode review candidates, then stop \
+                     for selection.",
+                )
+                .parser(plan_cli().map(CliOpts::Plan)),
+            Cmd::new("run")
+                .about(
+                    "Phase 2: apply selected recipes, reusing reviewed \
+                     representative bytes.",
+                )
+                .parser(run_cli().map(CliOpts::Run)),
+            Cmd::new(('a', "avif"))
+                .about("Directly encode discovered pictures to AVIF.")
+                .parser(cli::fields!(CliOpts::Avif {
+                    transcoder: avif_cli(),
+                    shared: shared_cli(),
+                })),
+            Cmd::new(('j', "jxl"))
+                .about(
+                    "Directly encode discovered pictures to mathematically \
+                     lossless JXL.",
+                )
+                .parser(cli::fields!(CliOpts::Jxl {
+                    transcoder: jxl_cli(),
+                    shared: shared_cli(),
+                })),
+            Cmd::new(('d', "denoise"))
+                .about(
+                    "Apply one `ImageMagick` denoise operation and emit PNG.",
+                )
+                .parser(cli::fields!(CliOpts::Denoise {
+                    transcoder: denoise_cli(),
+                    shared: shared_cli(),
+                })),
+            Cmd::new(('c', "clean-scan"))
+                .about(
+                    "Convert near-bilevel manga scans to 2-bit \
+                     Floyd-Steinberg PNG. Color pages are skipped.",
+                )
+                .parser(cli::fields!(CliOpts::CleanScan {
+                    transcoder: clean_scan_cli(),
+                    shared: shared_cli(),
+                })),
+            Cmd::new(('t', "tomato"))
+                .about(
+                    "番茄图: scramble/descramble via a Gilbert-curve pixel \
+                     permutation.",
+                )
+                .parser(cli::fields!(CliOpts::Tomato {
+                    tomato: tomato_cli(),
+                    shared: shared_cli(),
+                })),
+        ]))
 }
 
 fn main() -> ExitCode {
@@ -296,24 +190,18 @@ fn run() -> eros::Result<()> {
             run_pipeline_pixel(&shared, &tomato)?;
             Ok(())
         }
-        CliOpts::Completion { shell } => {
-            debug!(?shell, "Generate shell completion");
-            run_completion(shell)
-        }
     }
 }
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, clippy::panic, reason = "test assertions")]
 mod tests {
-    use bpaf::Args;
-    use bpaf::ParseFailure;
     use imgo::transcoder::avif::Chroma;
 
     use super::*;
 
-    fn parse(args: &[&str]) -> Result<CliOpts, ParseFailure> {
-        cli().run_inner(Args::from(args).set_name("i"))
+    fn parse(args: &[&str]) -> Result<CliOpts, cli::EarlyExit> {
+        cli().parse_args(args.iter().copied())
     }
 
     #[test]
@@ -402,36 +290,38 @@ mod tests {
         assert_eq!(custom.black_threshold, 0);
         assert_eq!(custom.white_threshold, 96);
 
-        assert!(matches!(
-            parse(&["clean-scan", "--threshold", "55"]),
-            Err(ParseFailure::Stderr(_))
-        ));
-        assert!(matches!(
-            parse(&["clean-scan", "--no-sharpen"]),
-            Err(ParseFailure::Stderr(_))
-        ));
+        assert!(
+            parse(&["clean-scan", "--threshold", "55"])
+                .is_err_and(|early| early.is_stderr())
+        );
+        assert!(
+            parse(&["clean-scan", "--no-sharpen"])
+                .is_err_and(|early| early.is_stderr())
+        );
     }
 
     #[test]
-    fn parses_completion_shell() {
-        let CliOpts::Completion { shell } =
-            parse(&["completion", "fish"]).unwrap()
-        else {
-            panic!("expected the completion command");
-        };
-        assert_eq!(shell, Shell::Fish);
+    fn emits_completion_scripts() {
+        for shell in ["bash", "zsh", "fish", "elvish"] {
+            let out = parse(&["completion", shell]).unwrap_err();
+            assert!(out.is_stdout(), "{shell}: {}", out.message());
+            assert!(out.message().contains('i'), "{shell}: {}", out.message());
+        }
+
+        let sub = parse(&["completion", "fish", "avif"]).unwrap_err();
+        assert!(sub.is_stdout(), "{}", sub.message());
+        assert!(sub.message().contains("avif"), "{}", sub.message());
     }
 
     #[test]
     fn rejects_unknown_flags_and_shells() {
-        assert!(matches!(
-            parse(&["avif", "--nope"]),
-            Err(ParseFailure::Stderr(_))
-        ));
-        assert!(matches!(
-            parse(&["completion", "tcsh"]),
-            Err(ParseFailure::Stderr(_))
-        ));
-        assert!(matches!(parse(&[]), Err(ParseFailure::Stderr(_))));
+        assert!(
+            parse(&["avif", "--nope"]).is_err_and(|early| early.is_stderr())
+        );
+        assert!(
+            parse(&["completion", "tcsh"])
+                .is_err_and(|early| early.is_stderr())
+        );
+        assert!(parse(&[]).is_err_and(|early| early.is_stderr()));
     }
 }

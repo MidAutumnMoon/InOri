@@ -1,52 +1,35 @@
-use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::ExitCode;
 
-use bpaf::OptionParser;
-use bpaf::Parser;
-use bpaf::construct;
-use bpaf::short;
 use eros::Context as _;
+use ino_cli as cli;
+use ino_cli::Cmd;
 use tracing::debug;
-
-use super::applet::Applet;
-use super::applet::invoke;
 
 const NAME: &str = "qr";
 const SUMMARY: &str =
     "Generate a QR code from stdin or the clipboard and open it";
-pub(super) const APPLET: Applet = Applet::new(NAME, SUMMARY, entry);
 
-#[derive(Debug, Clone, Copy)]
-enum Source {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
     Clipboard,
     Stdin,
 }
 
-fn args() -> impl Parser<Source> {
-    let clipboard = short('c')
-        .long("clipboard")
-        .help("Use the content of the clipboard as the QR code")
-        .req_flag(Source::Clipboard);
-    let stdin = short('s')
-        .long("stdin")
-        .help("Read standard input as the QR code")
-        .req_flag(Source::Stdin);
-    // Exactly one source; bpaf rejects both or neither.
-    construct!([clipboard, stdin])
+pub fn cmd() -> Cmd<Source> {
+    Cmd::new(NAME).about(SUMMARY).parser(cli::one_of([
+        cli::flag(('c', "clipboard"))
+            .req(Source::Clipboard)
+            .help("Use the content of the clipboard as the QR code"),
+        cli::flag(('s', "stdin"))
+            .req(Source::Stdin)
+            .help("Read standard input as the QR code"),
+    ]))
 }
 
-fn cli() -> OptionParser<Source> {
-    args().to_options().descr(SUMMARY)
-}
-
-fn entry(args: &[OsString]) -> ExitCode {
-    invoke(&cli(), NAME, args, run)
-}
-
-fn run(source: Source) -> eros::Result<ExitCode> {
+pub fn run(source: Source) -> eros::Result<ExitCode> {
     debug!("read data for QR code");
     let data = match source {
         Source::Clipboard => read_clipboard()?,
@@ -127,22 +110,19 @@ fn open_viewer(svg_path: &Path) -> eros::Result<()> {
 
 #[cfg(test)]
 mod test {
-    use super::*;
-    use bpaf::Args;
     use std::assert_matches;
 
-    fn parse(items: &[&str]) -> Result<Source, bpaf::ParseFailure> {
-        cli().run_inner(Args::from(items).set_name(NAME))
+    use super::*;
+
+    fn parse(items: &[&str]) -> Result<Source, cli::EarlyExit> {
+        cmd().parse_args(items.iter().copied())
     }
 
     #[test]
     fn exactly_one_source_is_required() {
         assert_matches!(parse(&["--clipboard"]), Ok(Source::Clipboard));
         assert_matches!(parse(&["-s"]), Ok(Source::Stdin));
-        assert_matches!(parse(&[]), Err(bpaf::ParseFailure::Stderr(_)));
-        assert_matches!(
-            parse(&["-c", "-s"]),
-            Err(bpaf::ParseFailure::Stderr(_))
-        );
+        assert!(parse(&[]).is_err_and(|early| early.is_stderr()));
+        assert!(parse(&["-c", "-s"]).is_err_and(|early| early.is_stderr()));
     }
 }

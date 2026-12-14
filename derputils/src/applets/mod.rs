@@ -1,6 +1,4 @@
-mod applet;
-mod completion;
-pub mod dispatch;
+pub mod command;
 mod hops;
 mod qr;
 mod upwards;

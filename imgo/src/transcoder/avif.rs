@@ -4,9 +4,9 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::str::FromStr;
 
-use bpaf::Parser;
-use bpaf::construct;
-use bpaf::long;
+use ino_cli as cli;
+use ino_cli::Choice;
+use ino_cli::Parser;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -34,6 +34,16 @@ pub enum Chroma {
     Yuv420,
     #[serde(rename = "400")]
     Yuv400,
+}
+
+impl Choice for Chroma {
+    const VARIANTS: &'static [(&'static str, Self)] = &[
+        ("auto", Self::Auto),
+        ("444", Self::Yuv444),
+        ("422", Self::Yuv422),
+        ("420", Self::Yuv420),
+        ("400", Self::Yuv400),
+    ];
 }
 
 impl Chroma {
@@ -113,40 +123,26 @@ pub struct Avif {
 
 /// CLI parser for [`Avif`].
 #[must_use]
-pub fn cli() -> impl Parser<Avif> {
-    let quality = long("quality")
-        .short('q')
-        .argument::<u8>("QUALITY")
-        .help("Color quality 0..=100; even 100 can lose chroma")
-        .fallback(Avif::default().quality)
-        .display_fallback();
-    let depth = long("depth")
-        .argument::<u8>("DEPTH")
-        .help("Encoded channel depth: 8, 10, or 12")
-        .fallback(Avif::default().depth)
-        .display_fallback();
-    let chroma = long("chroma")
-        .argument::<Chroma>("CHROMA")
-        .help(
-            "Chroma sampling. `auto` keeps grayscale monochrome and color \
-             PNGs 4:4:4",
-        )
-        .fallback(Avif::default().chroma)
-        .display_fallback();
-    let grain = long("grain").switch().help(
-        "Synthesize film grain; helps grainy art, harms crisp screentone",
-    );
-    let speed = long("speed")
-        .argument::<u8>("SPEED")
-        .help("Encoder speed in 0..=10. Lower is slower")
-        .fallback(Avif::default().speed)
-        .display_fallback();
-    construct!(Avif {
-        quality,
-        depth,
-        chroma,
-        grain,
-        speed,
+pub fn cli() -> Parser<Avif> {
+    cli::fields!(Avif {
+        quality: cli::opt::<u8>(('q', "quality"), "QUALITY")
+            .help("Color quality 0..=100; even 100 can lose chroma")
+            .default(Avif::default().quality),
+        depth: cli::opt::<u8>("depth", "DEPTH")
+            .help("Encoded channel depth: 8, 10, or 12")
+            .default(Avif::default().depth),
+        chroma: cli::opt::<Chroma>("chroma", "CHROMA")
+            .help(
+                "Chroma sampling. `auto` keeps grayscale monochrome and color \
+                 PNGs 4:4:4",
+            )
+            .default(Avif::default().chroma),
+        grain: cli::flag("grain").help(
+            "Synthesize film grain; helps grainy art, harms crisp screentone",
+        ),
+        speed: cli::opt::<u8>("speed", "SPEED")
+            .help("Encoder speed in 0..=10. Lower is slower")
+            .default(Avif::default().speed),
     })
 }
 

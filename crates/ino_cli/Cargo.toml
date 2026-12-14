@@ -1,0 +1,18 @@
+[package]
+name = "ino_cli"
+version = "0.1.0"
+description = "Schema-first CLI argument parser"
+categories = ["command-line-interface"]
+keywords = ["args", "arguments", "cli", "parser"]
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+
+[dependencies]
+ino_color.workspace = true
+
+[lints]
+workspace = true

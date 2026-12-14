@@ -2,10 +2,9 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::path::Path;
 
-use bpaf::Parser;
-use bpaf::construct;
-use bpaf::long;
 use eros::Context as _;
+use ino_cli as cli;
+use ino_cli::Parser;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -29,12 +28,14 @@ pub struct Jxl {
 
 /// CLI parser for [`Jxl`]. `--no-optimize` inverts the default.
 #[must_use]
-pub fn cli() -> impl Parser<Jxl> {
-    let no_optimize = long("no-optimize").switch().help(
-        "Skip the second expert lossless strategy and use effort 9 only",
-    );
-    let optimize = no_optimize.map(|no_optimize| !no_optimize);
-    construct!(Jxl { optimize })
+pub fn cli() -> Parser<Jxl> {
+    cli::fields!(Jxl {
+        optimize: cli::flag("no-optimize")
+            .help(
+                "Skip the second expert lossless strategy and use effort 9 only",
+            )
+            .map(|no_optimize| !no_optimize),
+    })
 }
 
 impl Default for Jxl {

@@ -14,7 +14,7 @@ repository.workspace = true
 [dependencies]
 ino_color.workspace = true
 ino_path.workspace = true
-bpaf.workspace = true
+ino_cli.workspace = true
 eros.workspace = true
 fs-err.workspace = true
 ino_tracing.workspace = true

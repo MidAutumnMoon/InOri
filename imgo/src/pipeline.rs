@@ -8,14 +8,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bpaf::Parser;
-use bpaf::construct;
-use bpaf::long;
-use bpaf::positional;
 use eros::Context as _;
 use fs_err::OpenOptions;
 use indicatif::ProgressBar;
 use indicatif::ProgressStyle;
+use ino_cli as cli;
+use ino_cli::Parser;
 use ino_color::ceprintln;
 use ino_color::fg::BrightBlue;
 use ino_color::fg::Red;
@@ -64,33 +62,24 @@ impl SharedOpts {
 
 /// CLI parser for [`SharedOpts`].
 #[must_use]
-pub fn shared_cli() -> impl Parser<SharedOpts> {
-    let workspace = long("workspace")
-        .short('W')
-        .argument::<PathBuf>("DIR")
-        .help("Starting point for discovery and the `.backup` tree. Defaults to PWD")
-        .optional();
-    let no_backup = long("no-backup").short('N').switch().help(
-        "Keep originals in place instead of moving them to `.backup`",
-    );
-    let jobs = long("jobs")
-        .short('J')
-        .argument::<NonZeroU64>("N")
-        .help("Images processed concurrently; expensive encoders default to one")
-        .optional();
-    let no_recursive = long("no-recursive").short('R').switch().help(
-        "Only discover immediate children of each selected directory",
-    );
-    let manual_selection = positional::<PathBuf>("PATH")
-        .help("Explicit files or directories. Manual selection keeps originals")
-        .some("expect at least one image path or directory")
-        .optional();
-    construct!(SharedOpts {
-        workspace,
-        no_backup,
-        jobs,
-        no_recursive,
-        manual_selection,
+pub fn shared_cli() -> Parser<SharedOpts> {
+    cli::fields!(SharedOpts {
+        workspace: cli::opt::<PathBuf>(('W', "workspace"), "DIR")
+            .help("Starting point for discovery and the `.backup` tree. Defaults to PWD")
+            .optional(),
+        no_backup: cli::flag(('N', "no-backup")).help(
+            "Keep originals in place instead of moving them to `.backup`",
+        ),
+        jobs: cli::opt::<NonZeroU64>(('J', "jobs"), "N")
+            .help("Images processed concurrently; expensive encoders default to one")
+            .optional(),
+        no_recursive: cli::flag(('R', "no-recursive")).help(
+            "Only discover immediate children of each selected directory",
+        ),
+        manual_selection: cli::pos::<PathBuf>("PATH")
+            .help("Explicit files or directories. Manual selection keeps originals")
+            .many1()
+            .optional(),
     })
 }
 

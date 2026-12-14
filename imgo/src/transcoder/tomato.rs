@@ -1,10 +1,8 @@
 use std::num::NonZeroU64;
 
-use bpaf::Parser;
-use bpaf::construct;
-use bpaf::long;
-use bpaf::short;
 use image::RgbaImage;
+use ino_cli as cli;
+use ino_cli::Parser;
 
 use crate::img::ImageFormat;
 use crate::tomato::scramble_image;
@@ -30,24 +28,14 @@ pub struct Tomato {
 
 /// CLI parser for [`Tomato`].
 #[must_use]
-pub fn cli() -> impl Parser<Tomato> {
-    let encrypt = short('e')
-        .long("encrypt")
-        .switch()
-        .help("Scramble the image");
-    let decrypt = short('d')
-        .long("decrypt")
-        .switch()
-        .help("Restore a scrambled image");
-    let key = long("key")
-        .argument::<f64>("KEY")
-        .help("Offset along the Gilbert curve; decrypting needs the same key")
-        .fallback(1.0)
-        .display_fallback();
-    construct!(Tomato {
-        encrypt,
-        decrypt,
-        key,
+pub fn cli() -> Parser<Tomato> {
+    cli::fields!(Tomato {
+        encrypt: cli::flag(('e', "encrypt")).help("Scramble the image"),
+        decrypt: cli::flag(('d', "decrypt"))
+            .help("Restore a scrambled image"),
+        key: cli::opt::<f64>("key", "KEY")
+            .help("Offset along the Gilbert curve; decrypting needs the same key")
+            .default(1.0),
     })
 }
 

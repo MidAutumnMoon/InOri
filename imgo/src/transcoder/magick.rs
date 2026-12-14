@@ -4,10 +4,10 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::str::FromStr;
 
-use bpaf::Parser;
-use bpaf::construct;
-use bpaf::long;
 use eros::Context as _;
+use ino_cli as cli;
+use ino_cli::Choice;
+use ino_cli::Parser;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -52,6 +52,15 @@ pub enum Mode {
     FakePencil,
     /// `ImageMagick`'s hull-based speckle reduction.
     Despeckle,
+}
+
+impl Choice for Mode {
+    const VARIANTS: &'static [(&'static str, Self)] = &[
+        ("artifact", Self::Artifact),
+        ("adaptive-blur", Self::AdaptiveBlur),
+        ("fake-pencil", Self::FakePencil),
+        ("despeckle", Self::Despeckle),
+    ];
 }
 
 impl Mode {
@@ -102,21 +111,17 @@ pub struct Denoise {
 
 /// CLI parser for [`Denoise`].
 #[must_use]
-pub fn denoise_cli() -> impl Parser<Denoise> {
-    let mode = long("mode")
-        .short('m')
-        .argument::<Mode>("MODE")
-        .help("Preprocessing mode: artifact, adaptive-blur, fake-pencil, despeckle")
-        .fallback(Denoise::default().mode)
-        .display_fallback();
-    let strength = long("strength")
-        .short('s')
-        .argument::<String>("GEOMETRY")
-        .help(
-            "`ImageMagick` geometry or percentage used by the chosen mode",
-        )
-        .optional();
-    construct!(Denoise { mode, strength })
+pub fn denoise_cli() -> Parser<Denoise> {
+    cli::fields!(Denoise {
+        mode: cli::opt::<Mode>(('m', "mode"), "MODE")
+            .help("Preprocessing mode: artifact, adaptive-blur, fake-pencil, despeckle")
+            .default(Denoise::default().mode),
+        strength: cli::opt::<String>(('s', "strength"), "GEOMETRY")
+            .help(
+                "`ImageMagick` geometry or percentage used by the chosen mode",
+            )
+            .optional(),
+    })
 }
 
 impl Meta for Denoise {
@@ -439,29 +444,22 @@ pub struct CleanScan {
 
 /// CLI parser for [`CleanScan`].
 #[must_use]
-pub fn clean_scan_cli() -> impl Parser<CleanScan> {
+pub fn clean_scan_cli() -> Parser<CleanScan> {
     let defaults = CleanScan::default();
-    let black_threshold = long("black-threshold")
-        .argument::<u8>("PERCENT")
-        .help(
-            "Luminance percentage snapped to pure black before dithering",
-        )
-        .fallback(defaults.black_threshold)
-        .display_fallback();
-    let white_threshold = long("white-threshold")
-        .argument::<u8>("PERCENT")
-        .help(
-            "Luminance percentage snapped to pure white before dithering",
-        )
-        .fallback(defaults.white_threshold)
-        .display_fallback();
-    let allow_color = long("allow-color").switch().help(
-        "Convert pages with color content to gray instead of skipping them",
-    );
-    construct!(CleanScan {
-        black_threshold,
-        white_threshold,
-        allow_color,
+    cli::fields!(CleanScan {
+        black_threshold: cli::opt::<u8>("black-threshold", "PERCENT")
+            .help(
+                "Luminance percentage snapped to pure black before dithering",
+            )
+            .default(defaults.black_threshold),
+        white_threshold: cli::opt::<u8>("white-threshold", "PERCENT")
+            .help(
+                "Luminance percentage snapped to pure white before dithering",
+            )
+            .default(defaults.white_threshold),
+        allow_color: cli::flag("allow-color").help(
+            "Convert pages with color content to gray instead of skipping them",
+        ),
     })
 }
 

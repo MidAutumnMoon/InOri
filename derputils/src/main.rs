@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::process::ExitCode;
 
 mod applets;
@@ -8,10 +7,20 @@ const BIN_NAME: &str = "derputils";
 fn main() -> ExitCode {
     let _log_guard = ino_tracing::init_tracing_subscriber();
 
-    let mut argv_iter = std::env::args_os();
-    let invoked_as =
-        argv_iter.next().unwrap_or_else(|| OsString::from(BIN_NAME));
-    let args: Vec<OsString> = argv_iter.collect();
+    let action = match applets::command::cli().parse_env() {
+        Ok(action) => action,
+        Err(early) => return early.emit(),
+    };
 
-    applets::dispatch::dispatch(&invoked_as, &args)
+    match applets::command::run(action) {
+        Ok(code) => code,
+        #[expect(
+            clippy::use_debug,
+            reason = "eros renders context frames only via Debug"
+        )]
+        Err(error) => {
+            eprintln!("{error:#?}");
+            ExitCode::FAILURE
+        }
+    }
 }

@@ -1,23 +1,15 @@
-use std::ffi::OsString;
 use std::process::ExitCode;
 
-use bpaf::OptionParser;
-use bpaf::Parser as _;
-
-use super::applet::Applet;
-use super::applet::invoke;
+use ino_cli::Cmd;
 
 const NAME: &str = "uuid7";
 const SUMMARY: &str = "Print a freshly generated UUIDv7";
-pub(super) const APPLET: Applet = Applet::new(NAME, SUMMARY, entry);
 
-fn cli() -> OptionParser<()> {
-    bpaf::pure(()).to_options().descr(SUMMARY)
+pub fn cmd() -> Cmd<()> {
+    Cmd::new(NAME).about(SUMMARY)
 }
 
-fn entry(args: &[OsString]) -> ExitCode {
-    invoke(&cli(), NAME, args, |()| {
-        println!("{}", uuid::Uuid::now_v7());
-        Ok(ExitCode::SUCCESS)
-    })
+pub fn run() -> ExitCode {
+    println!("{}", uuid::Uuid::now_v7());
+    ExitCode::SUCCESS
 }

@@ -3,38 +3,28 @@
 //! output when there is no upward boundary.
 
 use std::env::current_dir;
-use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use bpaf::OptionParser;
-use bpaf::Parser as _;
 use eros::Context as _;
 use gix_discover::upwards;
+use ino_cli::Cmd;
 use tracing::debug;
 use tracing::instrument;
 use tracing::trace;
 
-use super::applet::Applet;
-use super::applet::invoke;
-
 const NAME: &str = "upwards";
 const SUMMARY: &str = "Find upward boundaries that `feel` right";
-pub(super) const APPLET: Applet = Applet::new(NAME, SUMMARY, entry);
 
 const NIX_STORE: &str = "/nix/store";
 
-fn cli() -> OptionParser<()> {
-    bpaf::pure(()).to_options().descr(SUMMARY)
-}
-
-fn entry(args: &[OsString]) -> ExitCode {
-    invoke(&cli(), NAME, args, |()| run())
+pub fn cmd() -> Cmd<()> {
+    Cmd::new(NAME).about(SUMMARY)
 }
 
 #[instrument]
-fn run() -> eros::Result<ExitCode> {
+pub fn run() -> eros::Result<ExitCode> {
     let cwd = current_dir().context("Failed to get CWD")?;
 
     // Heuristics run cheapest-first: pure path comparison before parent

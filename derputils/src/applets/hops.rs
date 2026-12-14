@@ -5,15 +5,13 @@
 //! the kernel; a missing start path is an error.
 
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use bpaf::OptionParser;
-use bpaf::Parser as _;
-use bpaf::positional;
 use eros::Context as _;
+use ino_cli as cli;
+use ino_cli::Cmd;
 use ino_color::cprint;
 use ino_color::fg;
 use ino_color::style;
@@ -23,28 +21,20 @@ use tracing::debug;
 use tracing::instrument;
 use tracing::trace;
 
-use super::applet::Applet;
-use super::applet::invoke;
-
 const NAME: &str = "hops";
 const SUMMARY: &str = "Trace a symlink to its origin";
-pub(super) const APPLET: Applet = Applet::new(NAME, SUMMARY, entry);
 
 const MAX_SYMLINK_FOLLOWS: u64 = 64;
 
-fn cli() -> OptionParser<String> {
-    positional::<String>("PROGRAM")
-        .help("Executable name found via $PATH; a path with '/' skips the lookup")
-        .to_options()
-        .descr(SUMMARY)
-}
-
-fn entry(args: &[OsString]) -> ExitCode {
-    invoke(&cli(), NAME, args, |program| run(&program))
+pub fn cmd() -> Cmd<String> {
+    Cmd::new(NAME).about(SUMMARY).parser(
+        cli::pos::<String>("PROGRAM")
+            .help("Executable name found via $PATH; a path with '/' skips the lookup"),
+    )
 }
 
 #[instrument]
-fn run(program: &str) -> eros::Result<ExitCode> {
+pub fn run(program: &str) -> eros::Result<ExitCode> {
     let starter = if program.contains('/') {
         AbsolutePath::resolve(Path::new(program))?
     } else {
@@ -281,16 +271,14 @@ mod test {
 
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
-    use bpaf::Args;
     use fs_err::os::unix::fs::symlink;
 
     use super::*;
 
     #[test]
     fn program_argument_is_required() {
-        let result =
-            cli().run_inner(Args::from(&[] as &[&str]).set_name(NAME));
-        assert!(matches!(result, Err(bpaf::ParseFailure::Stderr(_))));
+        let result = cmd().parse_args::<[&str; 0], _>([]);
+        assert!(result.is_err_and(|early| early.is_stderr()));
     }
 
     fn walk(start: &Path) -> eros::Result<Vec<AbsolutePath>> {
