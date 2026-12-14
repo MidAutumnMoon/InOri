@@ -29,7 +29,8 @@ i plan <dir>
 # per group by editing selected_recipe.
 $EDITOR <dir>/imgo-plan.json
 
-# Phase 2: apply each selected recipe to its group.
+# Phase 2: apply each selected recipe to its group. In <dir>, `i run` defaults
+# to imgo-plan.json.
 i run <dir>/imgo-plan.json
 ```
 

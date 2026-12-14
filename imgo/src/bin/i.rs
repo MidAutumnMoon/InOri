@@ -327,12 +327,20 @@ mod tests {
     }
 
     #[test]
-    fn parses_run_plan_positional() {
-        let CliOpts::Run(options) = parse(&["run", "foo.json"]).unwrap()
+    fn parses_run_plan_and_default() {
+        let CliOpts::Run(explicit) = parse(&["run", "foo.json"]).unwrap()
         else {
             panic!("expected the run command");
         };
-        assert_eq!(options.plan, std::path::PathBuf::from("foo.json"));
+        assert_eq!(explicit.plan, std::path::PathBuf::from("foo.json"));
+
+        let CliOpts::Run(defaulted) = parse(&["run"]).unwrap() else {
+            panic!("expected the run command");
+        };
+        assert_eq!(
+            defaulted.plan,
+            std::path::PathBuf::from("imgo-plan.json")
+        );
     }
 
     #[test]
