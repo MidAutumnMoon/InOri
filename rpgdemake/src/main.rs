@@ -171,15 +171,13 @@ mod tests {
 
     #[test]
     fn parses_mode_before_or_after_positional() {
-        let before = cli()
-            .parse_args(["--mode", "full", "/tmp/game"])
-            .unwrap();
+        let before =
+            cli().parse_args(["--mode", "full", "/tmp/game"]).unwrap();
         assert_eq!(before.mode, Mode::Full);
         assert_eq!(before.game_dir, PathBuf::from("/tmp/game"));
 
-        let after = cli()
-            .parse_args(["/tmp/game", "--mode", "full"])
-            .unwrap();
+        let after =
+            cli().parse_args(["/tmp/game", "--mode", "full"]).unwrap();
         assert_eq!(after.mode, Mode::Full);
         assert_eq!(after.game_dir, PathBuf::from("/tmp/game"));
     }

@@ -335,7 +335,10 @@ impl Name {
 
 impl From<char> for Name {
     fn from(short: char) -> Self {
-        debug_assert!(short != '-', "short flag name must omit leading '-'");
+        debug_assert!(
+            short != '-',
+            "short flag name must omit leading '-'"
+        );
         Self {
             short: Some(short),
             long: None,
@@ -358,7 +361,10 @@ impl From<&'static str> for Name {
 
 impl From<(char, &'static str)> for Name {
     fn from((short, long): (char, &'static str)) -> Self {
-        debug_assert!(short != '-', "short flag name must omit leading '-'");
+        debug_assert!(
+            short != '-',
+            "short flag name must omit leading '-'"
+        );
         debug_assert!(
             !long.is_empty() && !long.starts_with('-'),
             "long flag name must be non-empty and omit leading '-'"
@@ -425,7 +431,8 @@ pub struct Many1;
 #[derive(Debug, Clone, Copy)]
 pub struct Counted;
 
-type DecodeFunction<T> = Box<dyn Fn(&RawMatches) -> Result<T, DecodeErrors>>;
+type DecodeFunction<T> =
+    Box<dyn Fn(&RawMatches) -> Result<T, DecodeErrors>>;
 
 /// Composable CLI parser producing a typed value `T`.
 pub struct Parser<T> {
@@ -474,9 +481,8 @@ where
         let inner_decode = self.decode;
         Parser::new(self.schema, move |matches| {
             let value = inner_decode(matches)?;
-            mapper(value).map_err(|error| {
-                DecodeErrors::single(error.to_string())
-            })
+            mapper(value)
+                .map_err(|error| DecodeErrors::single(error.to_string()))
         })
     }
 
@@ -543,7 +549,9 @@ impl MatchSet {
     }
 
     fn any_matched(&self, matches: &RawMatches) -> bool {
-        self.atoms.iter().any(|&atom_id| matches.atom_matched(atom_id))
+        self.atoms
+            .iter()
+            .any(|&atom_id| matches.atom_matched(atom_id))
             || self
                 .commands
                 .iter()
@@ -575,7 +583,9 @@ pub fn flag(name: impl Into<Name>) -> Flag<bool, Defaulted> {
     };
     Flag {
         spec,
-        decode: Box::new(move |matches| Ok(matches.flag_count(atom_id) > 0)),
+        decode: Box::new(move |matches| {
+            Ok(matches.flag_count(atom_id) > 0)
+        }),
         marker: PhantomData,
     }
 }
@@ -643,7 +653,9 @@ impl Flag<bool, Defaulted> {
         self.spec.repeatable = true;
         Flag {
             spec: self.spec,
-            decode: Box::new(move |matches| Ok(matches.flag_count(atom_id))),
+            decode: Box::new(move |matches| {
+                Ok(matches.flag_count(atom_id))
+            }),
             marker: PhantomData,
         }
     }
@@ -955,7 +967,8 @@ where
         T: Clone,
     {
         let atom_id = self.spec.atom_id;
-        let label = format!("`{}`", self.spec.name.display_long_or_short());
+        let label =
+            format!("`{}`", self.spec.name.display_long_or_short());
         self.spec.arity = Arity::Defaulted;
         self.spec.default_display = value.default_text();
         Opt {
@@ -972,7 +985,8 @@ where
         fallback: impl Fn() -> T + 'static,
     ) -> Opt<T, Defaulted> {
         let atom_id = self.spec.atom_id;
-        let label = format!("`{}`", self.spec.name.display_long_or_short());
+        let label =
+            format!("`{}`", self.spec.name.display_long_or_short());
         self.spec.arity = Arity::Defaulted;
         Opt {
             spec: self.spec,
@@ -985,7 +999,8 @@ where
 
     pub fn optional(mut self) -> Opt<Option<T>, Optn> {
         let atom_id = self.spec.atom_id;
-        let label = format!("`{}`", self.spec.name.display_long_or_short());
+        let label =
+            format!("`{}`", self.spec.name.display_long_or_short());
         self.spec.arity = Arity::Opt;
         Opt {
             spec: self.spec,
@@ -998,7 +1013,8 @@ where
 
     pub fn many(mut self) -> Opt<Vec<T>, Many> {
         let atom_id = self.spec.atom_id;
-        let label = format!("`{}`", self.spec.name.display_long_or_short());
+        let label =
+            format!("`{}`", self.spec.name.display_long_or_short());
         self.spec.arity = Arity::Many;
         Opt {
             spec: self.spec,
@@ -1011,7 +1027,8 @@ where
 
     pub fn many1(mut self) -> Opt<Vec<T>, Many1> {
         let atom_id = self.spec.atom_id;
-        let label = format!("`{}`", self.spec.name.display_long_or_short());
+        let label =
+            format!("`{}`", self.spec.name.display_long_or_short());
         self.spec.arity = Arity::Many1;
         Opt {
             spec: self.spec,
@@ -1029,7 +1046,8 @@ where
 {
     pub fn optional(mut self) -> Opt<Option<Vec<T>>, Optn> {
         let atom_id = self.spec.atom_id;
-        let label = format!("`{}`", self.spec.name.display_long_or_short());
+        let label =
+            format!("`{}`", self.spec.name.display_long_or_short());
         self.spec.arity = Arity::Many;
         Opt {
             spec: self.spec,

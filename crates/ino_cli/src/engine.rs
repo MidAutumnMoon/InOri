@@ -126,9 +126,9 @@ fn find_local_opt<'cmd>(
 ) -> Option<&'cmd OptSpec> {
     match schema {
         Schema::Opt(spec) => predicate(spec).then_some(spec),
-        Schema::All(items) | Schema::OneOf(items) => {
-            items.iter().find_map(|item| find_local_opt(item, predicate))
-        }
+        Schema::All(items) | Schema::OneOf(items) => items
+            .iter()
+            .find_map(|item| find_local_opt(item, predicate)),
         Schema::Group { inner, .. } | Schema::Optional(inner) => {
             find_local_opt(inner, predicate)
         }
@@ -260,7 +260,8 @@ where
             .ok_or_else(|| EarlyExit::stderr("internal scope error"))?;
         let is_root_scope = current_depth == 0;
 
-        let global_specs = collect_ancestor_global_specs(&frames, current_depth);
+        let global_specs =
+            collect_ancestor_global_specs(&frames, current_depth);
 
         let lex_outcome = lex_scope(
             current_cmd,
@@ -336,7 +337,9 @@ where
                 }
 
                 if !scope_errors.is_empty() {
-                    return Err(EarlyExit::stderr(&scope_errors.join("\n")));
+                    return Err(EarlyExit::stderr(
+                        &scope_errors.join("\n"),
+                    ));
                 }
 
                 break;
@@ -346,7 +349,11 @@ where
 
     for frame in &mut frames {
         let mut env_errors = Vec::new();
-        resolve_env(&frame.cmd.schema, &mut frame.matches, &mut env_errors);
+        resolve_env(
+            &frame.cmd.schema,
+            &mut frame.matches,
+            &mut env_errors,
+        );
         if !env_errors.is_empty() {
             return Err(EarlyExit::stderr(&env_errors.join("\n")));
         }
@@ -516,9 +523,9 @@ fn lex_scope<'cmd>(
                 .find(|entry| opt_matches_long(entry.spec, long_name))
             {
                 let value = match equals_value {
-                    Some(value_bytes) => Some(
-                        OsStr::from_bytes(value_bytes).to_os_string(),
-                    ),
+                    Some(value_bytes) => {
+                        Some(OsStr::from_bytes(value_bytes).to_os_string())
+                    }
                     None if opt_entry.spec.require_equals => {
                         errors.push(format!(
                             "option `--{long_name}` requires `={}`",
@@ -653,9 +660,11 @@ fn lex_scope<'cmd>(
                     break;
                 }
 
-                if let Some(flag_entry) = flag_entries.iter().find(|entry| {
-                    entry.spec.name.short_char() == Some(short_char)
-                }) {
+                if let Some(flag_entry) =
+                    flag_entries.iter().find(|entry| {
+                        entry.spec.name.short_char() == Some(short_char)
+                    })
+                {
                     if let Some(rest) = tail.strip_prefix('=') {
                         errors.push(format!(
                             "flag `-{short_char}` does not take a value (`{rest}`)"
@@ -699,7 +708,9 @@ fn lex_scope<'cmd>(
                     Some(name) => errors.push(format!(
                         "unknown command `{word}`; did you mean `{name}`?"
                     )),
-                    None => errors.push(format!("unknown command `{word}`")),
+                    None => {
+                        errors.push(format!("unknown command `{word}`"))
+                    }
                 }
                 continue;
             }
@@ -720,8 +731,14 @@ fn find_global_owner(frames: &[ScopeFrame<'_>], atom_id: AtomId) -> usize {
     for (depth, frame) in frames.iter().enumerate() {
         let mut global_specs = NamedSpecs::default();
         global_specs.collect_global_specs(&frame.cmd.schema);
-        if global_specs.flags.iter().any(|spec| spec.atom_id == atom_id)
-            || global_specs.options.iter().any(|spec| spec.atom_id == atom_id)
+        if global_specs
+            .flags
+            .iter()
+            .any(|spec| spec.atom_id == atom_id)
+            || global_specs
+                .options
+                .iter()
+                .any(|spec| spec.atom_id == atom_id)
         {
             return depth;
         }
@@ -795,12 +812,12 @@ fn take_next_value(
         let short_char = char::from(first_byte);
         let is_known = short_char == HELP_SHORT
             || short_char == VERSION_SHORT
-            || flag_entries
-                .iter()
-                .any(|entry| entry.spec.name.short_char() == Some(short_char))
-            || opt_entries
-                .iter()
-                .any(|entry| entry.spec.name.short_char() == Some(short_char));
+            || flag_entries.iter().any(|entry| {
+                entry.spec.name.short_char() == Some(short_char)
+            })
+            || opt_entries.iter().any(|entry| {
+                entry.spec.name.short_char() == Some(short_char)
+            });
         if is_known {
             errors.push(format!(
                 "option `{option_label}` requires a value, got `{}`",
@@ -884,12 +901,16 @@ fn assign_positionals(
     let normal_positionals: Vec<PosEntry<'_>> = positionals
         .iter()
         .copied()
-        .filter(|entry| entry.spec.strict_mode != StrictMode::AfterDashDash)
+        .filter(|entry| {
+            entry.spec.strict_mode != StrictMode::AfterDashDash
+        })
         .collect();
     let strict_positionals: Vec<PosEntry<'_>> = positionals
         .iter()
         .copied()
-        .filter(|entry| entry.spec.strict_mode == StrictMode::AfterDashDash)
+        .filter(|entry| {
+            entry.spec.strict_mode == StrictMode::AfterDashDash
+        })
         .collect();
 
     distribute_positionals(
@@ -927,12 +948,14 @@ fn distribute_positionals(
             Arity::Req => {
                 if let Some(token) = tokens.get(cursor) {
                     cursor += 1;
-                    matches.values.entry(entry.spec.atom_id).or_default().push(
-                        MatchedValue {
+                    matches
+                        .values
+                        .entry(entry.spec.atom_id)
+                        .or_default()
+                        .push(MatchedValue {
                             raw: token.clone(),
                             env_var: None,
-                        },
-                    );
+                        });
                 } else if !entry.inside_optional {
                     errors.push(format!(
                         "missing required argument `<{}>`",
@@ -947,12 +970,14 @@ fn distribute_positionals(
                     && let Some(token) = tokens.get(cursor)
                 {
                     cursor += 1;
-                    matches.values.entry(entry.spec.atom_id).or_default().push(
-                        MatchedValue {
+                    matches
+                        .values
+                        .entry(entry.spec.atom_id)
+                        .or_default()
+                        .push(MatchedValue {
                             raw: token.clone(),
                             env_var: None,
-                        },
-                    );
+                        });
                 }
             }
             Arity::Many | Arity::Many1 => {
@@ -971,8 +996,10 @@ fn distribute_positionals(
                     let slice = tokens
                         .get(cursor..cursor + take_count)
                         .unwrap_or(&[]);
-                    let values =
-                        matches.values.entry(entry.spec.atom_id).or_default();
+                    let values = matches
+                        .values
+                        .entry(entry.spec.atom_id)
+                        .or_default();
                     for token in slice {
                         values.push(MatchedValue {
                             raw: token.clone(),
@@ -1015,7 +1042,8 @@ fn resolve_env(
                         }
                     }
                     FlagEnv::BoolValue(env_var) => {
-                        if let Some(raw_value) = std::env::var_os(env_var) {
+                        if let Some(raw_value) = std::env::var_os(env_var)
+                        {
                             match parse_env_bool(&raw_value) {
                                 Ok(true) => {
                                     matches.flags.insert(spec.atom_id, 1);
@@ -1186,10 +1214,16 @@ fn can_match_empty(schema: &Schema) -> bool {
         Schema::Empty | Schema::Optional(_) => true,
         Schema::Flag(spec) => !spec.required,
         Schema::Opt(spec) => {
-            matches!(spec.arity, Arity::Opt | Arity::Defaulted | Arity::Many)
+            matches!(
+                spec.arity,
+                Arity::Opt | Arity::Defaulted | Arity::Many
+            )
         }
         Schema::Pos(spec) => {
-            matches!(spec.arity, Arity::Opt | Arity::Defaulted | Arity::Many)
+            matches!(
+                spec.arity,
+                Arity::Opt | Arity::Defaulted | Arity::Many
+            )
         }
         Schema::All(items) => items.iter().all(can_match_empty),
         Schema::OneOf(items) => items.iter().any(can_match_empty),

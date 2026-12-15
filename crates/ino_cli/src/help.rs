@@ -77,10 +77,13 @@ impl HelpWriter {
     }
 
     fn finish(self) -> (String, String) {
-        let mut colored_text = String::with_capacity(self.plain_text.len());
+        let mut colored_text =
+            String::with_capacity(self.plain_text.len());
         let mut offset = 0_usize;
         for (start, end, text_style) in &self.styled_spans {
-            if let Some(plain_segment) = self.plain_text.get(offset..*start) {
+            if let Some(plain_segment) =
+                self.plain_text.get(offset..*start)
+            {
                 colored_text.push_str(plain_segment);
             }
             push_style_prefix(&mut colored_text, *text_style);
@@ -101,7 +104,11 @@ fn push_style_prefix(output: &mut String, text_style: TextStyle) {
     match text_style {
         TextStyle::Heading => push_fmt(
             output,
-            format_args!("\x1b[{};{}m", fg::Yellow::ATTR, style::Bold::ATTR),
+            format_args!(
+                "\x1b[{};{}m",
+                fg::Yellow::ATTR,
+                style::Bold::ATTR
+            ),
         ),
         TextStyle::Syntax => {
             push_fmt(output, format_args!("\x1b[{}m", fg::Green::ATTR));
@@ -149,7 +156,8 @@ pub fn render_help(
         write_rows(&mut writer, &positional_rows);
     }
 
-    let mut sections: Vec<(Option<&'static str>, Vec<HelpRow>)> = Vec::new();
+    let mut sections: Vec<(Option<&'static str>, Vec<HelpRow>)> =
+        Vec::new();
     collect_option_sections(&cmd.schema, None, &mut sections);
 
     let mut root_options = take_ungrouped_rows(&mut sections);
@@ -208,11 +216,8 @@ struct HelpRow {
 }
 
 fn write_rows(writer: &mut HelpWriter, rows: &[HelpRow]) {
-    let width = rows
-        .iter()
-        .map(|row| row.syntax.width())
-        .max()
-        .unwrap_or(0);
+    let width =
+        rows.iter().map(|row| row.syntax.width()).max().unwrap_or(0);
     for row in rows {
         writer.push_plain(INDENT);
         writer.push_syntax(&row.syntax);
@@ -411,9 +416,8 @@ fn push_section_row(
     title: Option<&'static str>,
     row: HelpRow,
 ) {
-    if let Some((_, rows)) = sections
-        .iter_mut()
-        .find(|(existing, _)| *existing == title)
+    if let Some((_, rows)) =
+        sections.iter_mut().find(|(existing, _)| *existing == title)
     {
         rows.push(row);
     } else {
@@ -451,7 +455,11 @@ fn flag_row(spec: &FlagSpec) -> HelpRow {
         metadata.push(format!("[env: {}]", flag_env.var_name()));
     }
     HelpRow {
-        syntax: format_named_syntax(spec.name, &spec.visible_aliases, None),
+        syntax: format_named_syntax(
+            spec.name,
+            &spec.visible_aliases,
+            None,
+        ),
         description: spec.help.clone().unwrap_or_default(),
         metadata,
     }
@@ -522,10 +530,7 @@ fn format_pos_usage(spec: &PosSpec, force_optional: bool) -> String {
     if spec.strict_mode == StrictMode::AfterDashDash {
         match effective_arity {
             Arity::Opt | Arity::Defaulted | Arity::Many => {
-                format!(
-                    "[-- {}]",
-                    base_usage.trim_matches(['[', ']'])
-                )
+                format!("[-- {}]", base_usage.trim_matches(['[', ']']))
             }
             Arity::Req | Arity::Many1 => format!("-- {base_usage}"),
         }
@@ -540,7 +545,11 @@ fn render_usage(
     global_specs: &NamedSpecs<'_>,
 ) -> String {
     let optional_named_count = count_optional_named(schema)
-        + global_specs.flags.iter().filter(|flag| !flag.hidden).count()
+        + global_specs
+            .flags
+            .iter()
+            .filter(|flag| !flag.hidden)
+            .count()
         + global_specs
             .options
             .iter()
@@ -548,8 +557,9 @@ fn render_usage(
             .count();
     let has_subcommands =
         find_subcommands(schema).is_some() || include_completion;
-    let summarize_optional_options =
-        optional_named_count > MAX_INLINE_OPTIONAL_OPTIONS || has_subcommands;
+    let summarize_optional_options = optional_named_count
+        > MAX_INLINE_OPTIONAL_OPTIONS
+        || has_subcommands;
 
     let mut parts = Vec::new();
     if summarize_optional_options && optional_named_count > 0 {

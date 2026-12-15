@@ -72,7 +72,10 @@ mod tests {
             "hops",
             "completion",
         ] {
-            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+            assert!(
+                text.contains(expected),
+                "missing {expected:?} in:\n{text}"
+            );
         }
     }
 
@@ -116,6 +119,10 @@ mod tests {
         let unknown =
             cli().parse_argv::<[&str; 0], _>("hop", []).unwrap_err();
         assert!(unknown.is_stderr());
-        assert!(unknown.message().contains("`hop`"), "{}", unknown.message());
+        assert!(
+            unknown.message().contains("`hop`"),
+            "{}",
+            unknown.message()
+        );
     }
 }

@@ -305,7 +305,11 @@ mod tests {
         for shell in ["bash", "zsh", "fish", "elvish"] {
             let out = parse(&["completion", shell]).unwrap_err();
             assert!(out.is_stdout(), "{shell}: {}", out.message());
-            assert!(out.message().contains('i'), "{shell}: {}", out.message());
+            assert!(
+                out.message().contains('i'),
+                "{shell}: {}",
+                out.message()
+            );
         }
 
         let sub = parse(&["completion", "fish", "avif"]).unwrap_err();
@@ -316,7 +320,8 @@ mod tests {
     #[test]
     fn rejects_unknown_flags_and_shells() {
         assert!(
-            parse(&["avif", "--nope"]).is_err_and(|early| early.is_stderr())
+            parse(&["avif", "--nope"])
+                .is_err_and(|early| early.is_stderr())
         );
         assert!(
             parse(&["completion", "tcsh"])

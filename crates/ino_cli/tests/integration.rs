@@ -46,10 +46,7 @@ enum Action {
     Qr(Source),
     Build(BuildOpts),
     Empty,
-    Strict {
-        head: String,
-        extra: Vec<String>,
-    },
+    Strict { head: String, extra: Vec<String> },
 }
 
 #[test]
@@ -97,8 +94,7 @@ fn named_fields_aliases_require_equals_and_positionals() {
     );
 
     // Hidden alias still parses, omitted from help.
-    let via_hidden_alias =
-        command.parse_args(["--kind", "full"]).unwrap();
+    let via_hidden_alias = command.parse_args(["--kind", "full"]).unwrap();
     assert_eq!(via_hidden_alias.mode, Mode::Full);
 
     let help = command.parse_args(["--help"]).unwrap_err();
@@ -110,7 +106,11 @@ fn named_fields_aliases_require_equals_and_positionals() {
         "{}",
         help.message()
     );
-    assert!(help.message().contains("[default: light]"), "{}", help.message());
+    assert!(
+        help.message().contains("[default: light]"),
+        "{}",
+        help.message()
+    );
 }
 
 #[test]
@@ -126,7 +126,9 @@ fn one_of_conflicts_and_qr_usage() {
 
     let help = qr_command.parse_args(["--help"]).unwrap_err();
     assert!(
-        help.message().lines().any(|line| line == "Usage: qr (-c | -s)"),
+        help.message()
+            .lines()
+            .any(|line| line == "Usage: qr (-c | -s)"),
         "{}",
         help.message()
     );
@@ -180,10 +182,11 @@ fn negative_numbers_and_strict_dash_dash() {
         (true, -42)
     );
 
-    let strict_command = Cmd::new("strict").parser(cli::fields!(Action::Strict {
-        head: cli::pos::<String>("HEAD").non_strict(),
-        extra: cli::pos::<String>("EXTRA").strict().many(),
-    }));
+    let strict_command =
+        Cmd::new("strict").parser(cli::fields!(Action::Strict {
+            head: cli::pos::<String>("HEAD").non_strict(),
+            extra: cli::pos::<String>("EXTRA").strict().many(),
+        }));
     assert_eq!(
         strict_command
             .parse_args(["main", "--", "--help", "-x"])
@@ -203,27 +206,25 @@ fn multicall_grouped_subcommands_globals_and_completions() {
         action: Action,
     }
 
-    let build_command = Cmd::new(('b', "build"))
-        .about("Build project")
-        .parser(
+    let build_command =
+        Cmd::new(('b', "build")).about("Build project").parser(
             cli::fields!(BuildOpts {
                 verbose: cli::flag('v').count(),
-                mode: cli::opt::<Mode>("mode", "MODE").default(Mode::Light),
+                mode: cli::opt::<Mode>("mode", "MODE")
+                    .default(Mode::Light),
                 output: cli::opt::<PathBuf>("out", "PATH").optional(),
                 targets: cli::pos::<String>("TARGET").many(),
             })
             .map(Action::Build),
         );
 
-    let qr_command = Cmd::new("qr")
-        .about("QR helper")
-        .parser(
-            cli::one_of([
-                cli::flag(('c', "clipboard")).req(Source::Clipboard),
-                cli::flag(('s', "stdin")).req(Source::Stdin),
-            ])
-            .map(Action::Qr),
-        );
+    let qr_command = Cmd::new("qr").about("QR helper").parser(
+        cli::one_of([
+            cli::flag(('c', "clipboard")).req(Source::Clipboard),
+            cli::flag(('s', "stdin")).req(Source::Stdin),
+        ])
+        .map(Action::Qr),
+    );
 
     let empty_command = Cmd::new("empty")
         .about("Do nothing")
@@ -244,8 +245,16 @@ fn multicall_grouped_subcommands_globals_and_completions() {
     // Empty root prints help with groups and exit 0.
     let empty_help = root.parse_args::<[&str; 0], _>([]).unwrap_err();
     assert_eq!(empty_help.exit_code(), ExitCode::SUCCESS);
-    assert!(empty_help.message().contains("Core:"), "{}", empty_help.message());
-    assert!(empty_help.message().contains("Misc:"), "{}", empty_help.message());
+    assert!(
+        empty_help.message().contains("Core:"),
+        "{}",
+        empty_help.message()
+    );
+    assert!(
+        empty_help.message().contains("Misc:"),
+        "{}",
+        empty_help.message()
+    );
     assert!(
         empty_help.message().contains("Shell integration:"),
         "{}",
@@ -275,9 +284,8 @@ fn multicall_grouped_subcommands_globals_and_completions() {
         qr_help.message()
     );
 
-    let unknown_argv0 = root
-        .parse_argv::<[&str; 0], _>("/tmp/hop", [])
-        .unwrap_err();
+    let unknown_argv0 =
+        root.parse_argv::<[&str; 0], _>("/tmp/hop", []).unwrap_err();
     assert!(unknown_argv0.is_stderr());
     assert!(
         unknown_argv0.message().contains("`hop`"),
@@ -287,29 +295,20 @@ fn multicall_grouped_subcommands_globals_and_completions() {
 
     // Built-in completion subcommand emits a shell script.
     for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::Elvish] {
-        let output = root
-            .parse_args(["completion", shell.as_str()])
-            .unwrap_err();
+        let output =
+            root.parse_args(["completion", shell.as_str()]).unwrap_err();
         assert!(output.is_stdout());
-        assert!(
-            output.message().contains("tool"),
-            "{}",
-            output.message()
-        );
+        assert!(output.message().contains("tool"), "{}", output.message());
         assert!(output.message().contains("qr"), "{}", output.message());
     }
 
-    let single_subcommand = root
-        .parse_args(["completion", "fish", "qr"])
-        .unwrap_err();
+    let single_subcommand =
+        root.parse_args(["completion", "fish", "qr"]).unwrap_err();
     assert!(single_subcommand.is_stdout());
-    assert!(
-        single_subcommand.message().contains("complete -f -c qr")
-    );
+    assert!(single_subcommand.message().contains("complete -f -c qr"));
 
-    let unknown_subcommand = root
-        .parse_args(["completion", "fish", "nope"])
-        .unwrap_err();
+    let unknown_subcommand =
+        root.parse_args(["completion", "fish", "nope"]).unwrap_err();
     assert!(unknown_subcommand.is_stderr());
 
     // Typo suggestions.
@@ -333,8 +332,7 @@ fn multicall_grouped_subcommands_globals_and_completions() {
             .any(|candidate| candidate.value == "completion")
     );
 
-    let mode_candidates =
-        root.complete("tool", ["build", "--mode", "f"]);
+    let mode_candidates = root.complete("tool", ["build", "--mode", "f"]);
     assert_eq!(mode_candidates.len(), 1);
     assert_eq!(mode_candidates.first().unwrap().value, "full");
 
@@ -356,16 +354,8 @@ fn accumulates_multiple_decode_errors() {
         .parse_args(["--alpha", "bad", "--beta", "worse"])
         .unwrap_err();
     assert!(error.is_stderr());
-    assert!(
-        error.message().contains("`--alpha`"),
-        "{}",
-        error.message()
-    );
-    assert!(
-        error.message().contains("`--beta`"),
-        "{}",
-        error.message()
-    );
+    assert!(error.message().contains("`--alpha`"), "{}", error.message());
+    assert!(error.message().contains("`--beta`"), "{}", error.message());
 }
 
 #[test]

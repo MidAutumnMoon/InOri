@@ -7,11 +7,11 @@ use indoc::formatdoc;
 
 use crate::COMPLETION_ABOUT;
 use crate::COMPLETION_COMMAND;
-use crate::HELP_FLAG;
-use crate::VERSION_FLAG;
 use crate::Candidate;
 use crate::Choice as _;
+use crate::HELP_FLAG;
 use crate::Shell;
+use crate::VERSION_FLAG;
 use crate::engine;
 use crate::schema::Arity;
 use crate::schema::CmdSpec;
@@ -128,7 +128,10 @@ pub fn format_script(names: &[&str], shell: Shell) -> String {
     script
 }
 
-pub fn format_candidates(candidates: &[Candidate], shell: Shell) -> String {
+pub fn format_candidates(
+    candidates: &[Candidate],
+    shell: Shell,
+) -> String {
     let mut output = String::new();
     for candidate in candidates {
         match (shell, &candidate.description) {
@@ -136,7 +139,10 @@ pub fn format_candidates(candidates: &[Candidate], shell: Shell) -> String {
                 output.push_str(&candidate.value);
                 output.push('\n');
             }
-            (Shell::Zsh | Shell::Fish | Shell::Elvish, Some(description)) => {
+            (
+                Shell::Zsh | Shell::Fish | Shell::Elvish,
+                Some(description),
+            ) => {
                 push_fmt(
                     &mut output,
                     format_args!("{}\t{description}\n", candidate.value),
@@ -166,9 +172,10 @@ pub fn collect_candidates(
         if with_completion_command && invoked == COMPLETION_COMMAND {
             return complete_builtin_completion(root, words);
         }
-        if let Some(subcommand) = engine::collect_top_commands(&root.schema)
-            .into_iter()
-            .find(|cmd| cmd.name == invoked)
+        if let Some(subcommand) =
+            engine::collect_top_commands(&root.schema)
+                .into_iter()
+                .find(|cmd| cmd.name == invoked)
         {
             global_specs.collect_global_specs(&root.schema);
             current_cmd = subcommand;
@@ -273,7 +280,8 @@ pub fn collect_candidates(
 
     let mut candidates = Vec::new();
     if !after_dash_dash && normal_positional_count == 0 {
-        for subcommand in engine::collect_top_commands(&current_cmd.schema) {
+        for subcommand in engine::collect_top_commands(&current_cmd.schema)
+        {
             if subcommand.name.starts_with(cursor) {
                 candidates.push(Candidate {
                     value: subcommand.name.to_owned(),
@@ -307,9 +315,11 @@ pub fn collect_candidates(
     } else {
         normal_positional_count
     };
-    if let Some(spec) =
-        pick_active_pos(&positional_specs, after_dash_dash, positional_index)
-    {
+    if let Some(spec) = pick_active_pos(
+        &positional_specs,
+        after_dash_dash,
+        positional_index,
+    ) {
         candidates.extend(complete_pos_value(spec, cursor));
     }
 
@@ -425,7 +435,8 @@ fn complete_flag_or_opt(
         }
     }
     if HELP_FLAG.starts_with(cursor) {
-        candidates.push(Candidate::with_description(HELP_FLAG, "Print help"));
+        candidates
+            .push(Candidate::with_description(HELP_FLAG, "Print help"));
     }
     if cmd.version.is_some() && VERSION_FLAG.starts_with(cursor) {
         candidates.push(Candidate::with_description(

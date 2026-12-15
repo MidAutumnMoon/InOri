@@ -123,6 +123,8 @@ mod test {
         assert_matches!(parse(&["--clipboard"]), Ok(Source::Clipboard));
         assert_matches!(parse(&["-s"]), Ok(Source::Stdin));
         assert!(parse(&[]).is_err_and(|early| early.is_stderr()));
-        assert!(parse(&["-c", "-s"]).is_err_and(|early| early.is_stderr()));
+        assert!(
+            parse(&["-c", "-s"]).is_err_and(|early| early.is_stderr())
+        );
     }
 }
