@@ -33,7 +33,7 @@ pub fn cli() -> Parser<Tomato> {
         encrypt: cli::flag(('e', "encrypt")).help("Scramble the image"),
         decrypt: cli::flag(('d', "decrypt"))
             .help("Restore a scrambled image"),
-        key: cli::opt::<f64>("key", "KEY")
+        key: cli::option::<f64>("key", "KEY")
             .help("Offset along the Gilbert curve; decrypting needs the same key")
             .default(1.0),
     })

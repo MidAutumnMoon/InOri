@@ -8,7 +8,7 @@ use crate::COMPLETION_ABOUT;
 use crate::COMPLETION_COMMAND;
 use crate::Candidate;
 use crate::Choice as _;
-use crate::Name;
+use crate::OptionName;
 use crate::Shell;
 
 pub const COMPLETION_SHELL_METAVAR: &str = "SHELL";
@@ -62,22 +62,22 @@ pub enum Arity {
     Required,
     Optional,
     Defaulted,
-    Many,
-    Many1,
+    ZeroOrMore,
+    OneOrMore,
 }
 
 impl Arity {
     pub const fn is_required(self) -> bool {
-        matches!(self, Self::Required | Self::Many1)
+        matches!(self, Self::Required | Self::OneOrMore)
     }
 
     pub const fn is_repeatable(self) -> bool {
-        matches!(self, Self::Many | Self::Many1)
+        matches!(self, Self::ZeroOrMore | Self::OneOrMore)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StrictMode {
+pub enum DashDashMode {
     Any,
     BeforeDashDash,
     AfterDashDash,
@@ -102,7 +102,7 @@ impl fmt::Debug for Completer {
 #[derive(Debug)]
 pub struct FlagSpec {
     pub atom_id: AtomId,
-    pub name: Name,
+    pub name: OptionName,
     pub visible_aliases: Vec<&'static str>,
     pub hidden_aliases: Vec<&'static str>,
     pub env: Option<FlagEnv>,
@@ -149,7 +149,7 @@ impl ValueSpec {
 #[derive(Debug)]
 pub struct OptionSpec {
     pub value: ValueSpec,
-    pub name: Name,
+    pub name: OptionName,
     pub visible_aliases: Vec<&'static str>,
     pub hidden_aliases: Vec<&'static str>,
     pub env: Option<&'static str>,
@@ -160,7 +160,7 @@ pub struct OptionSpec {
 #[derive(Debug)]
 pub struct PositionalSpec {
     pub value: ValueSpec,
-    pub strict_mode: StrictMode,
+    pub dash_dash_mode: DashDashMode,
 }
 
 #[derive(Debug)]
@@ -191,7 +191,7 @@ impl CommandSpec {
             Some("Target shell: bash, zsh, fish, elvish".to_owned());
         let shell_positional = Schema::Positional(PositionalSpec {
             value: shell_spec,
-            strict_mode: StrictMode::Any,
+            dash_dash_mode: DashDashMode::Any,
         });
         let schema = if self.schema.top_commands().is_empty() {
             shell_positional
@@ -206,7 +206,7 @@ impl CommandSpec {
             applet_spec.arity = Arity::Optional;
             let applet_positional = Schema::Positional(PositionalSpec {
                 value: applet_spec,
-                strict_mode: StrictMode::Any,
+                dash_dash_mode: DashDashMode::Any,
             });
             Schema::All(vec![shell_positional, applet_positional])
         };

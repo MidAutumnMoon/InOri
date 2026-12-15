@@ -1,4 +1,4 @@
-//! Schema-first CLI parser with three typed atoms (`flag`, `opt`, `pos`).
+//! Schema-first CLI parser with three typed atoms (`flag`, `option`, `positional`).
 
 mod complete;
 mod engine;
@@ -44,6 +44,7 @@ use crate::schema::CommandGroupSpec;
 use crate::schema::CommandId;
 use crate::schema::CommandSpec;
 use crate::schema::Completer;
+use crate::schema::DashDashMode;
 use crate::schema::DecodeErrors;
 use crate::schema::FlagEnv;
 use crate::schema::FlagSpec;
@@ -52,13 +53,12 @@ use crate::schema::OptionSpec;
 use crate::schema::PositionalSpec;
 use crate::schema::RawMatches;
 use crate::schema::Schema;
-use crate::schema::StrictMode;
 use crate::schema::SubcommandsSpec;
 use crate::schema::ValueSpec;
 
 /// Typed value parsed from an option, positional argument, or environment variable.
 pub trait Value: Sized + 'static {
-    fn parse_value(raw: &OsStr) -> Result<Self, String>;
+    fn parse(raw: &OsStr) -> Result<Self, String>;
 
     fn default_text(&self) -> Option<String> {
         None
@@ -78,7 +78,7 @@ impl<T> Value for T
 where
     T: Choice,
 {
-    fn parse_value(raw: &OsStr) -> Result<Self, String> {
+    fn parse(raw: &OsStr) -> Result<Self, String> {
         let Some(text) = raw.to_str() else {
             return Err("invalid UTF-8".to_owned());
         };
@@ -202,7 +202,7 @@ impl From<(String, Option<String>)> for Candidate {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NameKind {
+enum OptionNameKind {
     Short(char),
     Long(&'static str),
     Both(char, &'static str),
@@ -210,76 +210,80 @@ enum NameKind {
 
 /// Short (`-f`) and/or long (`--flag`) identifier for an option or flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Name(NameKind);
+pub struct OptionName(OptionNameKind);
 
-impl Name {
+impl OptionName {
     pub(crate) const fn short_char(self) -> Option<char> {
         match self.0 {
-            NameKind::Short(short) | NameKind::Both(short, _) => {
-                Some(short)
-            }
-            NameKind::Long(_) => None,
+            OptionNameKind::Short(short)
+            | OptionNameKind::Both(short, _) => Some(short),
+            OptionNameKind::Long(_) => None,
         }
     }
 
     pub(crate) const fn long_name(self) -> Option<&'static str> {
         match self.0 {
-            NameKind::Long(long) | NameKind::Both(_, long) => Some(long),
-            NameKind::Short(_) => None,
+            OptionNameKind::Long(long) | OptionNameKind::Both(_, long) => {
+                Some(long)
+            }
+            OptionNameKind::Short(_) => None,
         }
     }
 
     pub(crate) fn display_short_or_long(self) -> String {
         match self.0 {
-            NameKind::Short(short) | NameKind::Both(short, _) => {
+            OptionNameKind::Short(short)
+            | OptionNameKind::Both(short, _) => {
                 format!("-{short}")
             }
-            NameKind::Long(long) => format!("--{long}"),
+            OptionNameKind::Long(long) => format!("--{long}"),
         }
     }
 
     pub(crate) fn display_long_or_short(self) -> String {
         match self.0 {
-            NameKind::Long(long) | NameKind::Both(_, long) => {
+            OptionNameKind::Long(long) | OptionNameKind::Both(_, long) => {
                 format!("--{long}")
             }
-            NameKind::Short(short) => format!("-{short}"),
+            OptionNameKind::Short(short) => format!("-{short}"),
         }
     }
 
     pub(crate) fn display_help(self) -> String {
         const SHORT_OPTION_COLUMN_PADDING: &str = "    ";
         match self.0 {
-            NameKind::Both(short, long) => format!("-{short}, --{long}"),
-            NameKind::Short(short) => format!("-{short}"),
-            NameKind::Long(long) => {
+            OptionNameKind::Both(short, long) => {
+                format!("-{short}, --{long}")
+            }
+            OptionNameKind::Short(short) => format!("-{short}"),
+            OptionNameKind::Long(long) => {
                 format!("{SHORT_OPTION_COLUMN_PADDING}--{long}")
             }
         }
     }
 }
 
-impl From<char> for Name {
+impl From<char> for OptionName {
     fn from(short: char) -> Self {
         debug_assert!(
             short != '-',
             "short flag name must omit leading '-'"
         );
-        Self(NameKind::Short(short))
+        Self(OptionNameKind::Short(short))
     }
 }
 
-impl From<&'static str> for Name {
+impl From<&'static str> for OptionName {
     fn from(long: &'static str) -> Self {
         debug_assert!(
             !long.is_empty() && !long.starts_with('-'),
             "long flag name must be non-empty and omit leading '-'"
         );
-        Self(NameKind::Long(long))
+        Self(OptionNameKind::Long(long))
     }
 }
 
-impl From<(char, &'static str)> for Name {
+impl From<(char, &'static str)> for OptionName {
     fn from((short, long): (char, &'static str)) -> Self {
         debug_assert!(
             short != '-',
@@ -289,12 +293,12 @@ impl From<(char, &'static str)> for Name {
             !long.is_empty() && !long.starts_with('-'),
             "long flag name must be non-empty and omit leading '-'"
         );
-        Self(NameKind::Both(short, long))
+        Self(OptionNameKind::Both(short, long))
     }
 }
 
 impl Value for OsString {
-    fn parse_value(raw: &OsStr) -> Result<Self, String> {
+    fn parse(raw: &OsStr) -> Result<Self, String> {
         Ok(raw.to_os_string())
     }
 
@@ -304,7 +308,7 @@ impl Value for OsString {
 }
 
 impl Value for PathBuf {
-    fn parse_value(raw: &OsStr) -> Result<Self, String> {
+    fn parse(raw: &OsStr) -> Result<Self, String> {
         Ok(Self::from(raw))
     }
 
@@ -314,7 +318,7 @@ impl Value for PathBuf {
 }
 
 impl Value for String {
-    fn parse_value(raw: &OsStr) -> Result<Self, String> {
+    fn parse(raw: &OsStr) -> Result<Self, String> {
         raw.to_str()
             .map(ToOwned::to_owned)
             .ok_or_else(|| "invalid UTF-8".to_owned())
@@ -329,7 +333,7 @@ macro_rules! impl_from_str_value {
     ($($type:ty),* $(,)?) => {
         $(
             impl Value for $type {
-                fn parse_value(raw: &OsStr) -> Result<Self, String> {
+                fn parse(raw: &OsStr) -> Result<Self, String> {
                     let Some(text) = raw.to_str() else {
                         return Err("invalid UTF-8".to_owned());
                     };
@@ -379,14 +383,14 @@ impl_from_str_value!(
     SocketAddr,
 );
 
-/// Name and optional short alias for a [`Cmd`].
+/// Name and optional short alias for a [`Command`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CmdName {
+pub struct CommandName {
     short: Option<char>,
     name: &'static str,
 }
 
-impl From<&'static str> for CmdName {
+impl From<&'static str> for CommandName {
     fn from(name: &'static str) -> Self {
         debug_assert!(
             !name.is_empty() && !name.starts_with('-'),
@@ -396,7 +400,7 @@ impl From<&'static str> for CmdName {
     }
 }
 
-impl From<(char, &'static str)> for CmdName {
+impl From<(char, &'static str)> for CommandName {
     fn from((short, name): (char, &'static str)) -> Self {
         debug_assert!(short != '-', "short command alias must omit '-'");
         debug_assert!(
@@ -412,11 +416,11 @@ impl From<(char, &'static str)> for CmdName {
 
 /// Marker for a required atom (`T`).
 #[derive(Debug, Clone, Copy)]
-pub struct Req;
+pub struct Required;
 
 /// Marker for an optional atom (`Option<T>`).
 #[derive(Debug, Clone, Copy)]
-pub struct Optn;
+pub struct Optional;
 
 /// Marker for a defaulted atom (`T`).
 #[derive(Debug, Clone, Copy)]
@@ -424,11 +428,11 @@ pub struct Defaulted;
 
 /// Marker for a zero-or-more atom (`Vec<T>`).
 #[derive(Debug, Clone, Copy)]
-pub struct Many;
+pub struct ZeroOrMore;
 
 /// Marker for a one-or-more atom (`Vec<T>`).
 #[derive(Debug, Clone, Copy)]
-pub struct Many1;
+pub struct OneOrMore;
 
 /// Marker for a counted flag (`usize`).
 #[derive(Debug, Clone, Copy)]
@@ -566,7 +570,7 @@ pub struct Flag<T = bool, A = Defaulted> {
 }
 
 /// Define a valueless flag. Defaults to `bool` (`false` when absent).
-pub fn flag(name: impl Into<Name>) -> Flag<bool, Defaulted> {
+pub fn flag(name: impl Into<OptionName>) -> Flag<bool, Defaulted> {
     let atom_id = AtomId::next();
     let spec = FlagSpec {
         atom_id,
@@ -598,7 +602,7 @@ impl<T, A> Flag<T, A> {
 
     /// Fallback to an environment variable parsed as boolean (`1`/`true`/`yes` vs `0`/`false`/`no`/empty).
     #[must_use]
-    pub fn env(mut self, env_var: &'static str) -> Self {
+    pub fn env_bool(mut self, env_var: &'static str) -> Self {
         self.spec.env = Some(FlagEnv::BoolValue(env_var));
         self
     }
@@ -660,7 +664,7 @@ impl Flag<bool, Defaulted> {
     }
 
     /// Require this flag to be present and yield `value`.
-    pub fn req<V>(mut self, value: V) -> Flag<V, Req>
+    pub fn required<V>(mut self, value: V) -> Flag<V, Required>
     where
         V: Clone + 'static,
     {
@@ -766,7 +770,7 @@ fn parse_matched_value<T>(
 where
     T: Value,
 {
-    T::parse_value(&matched_value.raw).map_err(|reason| {
+    T::parse(&matched_value.raw).map_err(|reason| {
         let source = matched_value.env_var.map_or_else(
             || label.to_owned(),
             |env_var| format!("environment variable `{env_var}`"),
@@ -823,7 +827,7 @@ where
     Box::new(move |matches| decode_many_values(atom_id, &label, matches))
 }
 
-fn decode_many1<T>(
+fn decode_one_or_more<T>(
     atom_id: AtomId,
     label: String,
 ) -> DecodeFunction<Vec<T>>
@@ -840,7 +844,7 @@ where
     })
 }
 
-fn decode_many1_optional<T>(
+fn decode_one_or_more_optional<T>(
     atom_id: AtomId,
     label: String,
 ) -> DecodeFunction<Option<Vec<T>>>
@@ -856,7 +860,7 @@ where
     })
 }
 
-fn option_label(name: Name) -> String {
+fn option_label(name: OptionName) -> String {
     format!("`{}`", name.display_long_or_short())
 }
 
@@ -865,14 +869,17 @@ fn positional_label(metavar: &'static str) -> String {
 }
 
 /// Named option taking a value (`--mode <MODE>`, `-o <PATH>`).
-pub struct Opt<T, A = Req> {
+pub struct ValueOption<T, A = Required> {
     spec: OptionSpec,
     decode: DecodeFunction<T>,
     marker: PhantomData<A>,
 }
 
 /// Define a required named option taking a value.
-pub fn opt<T>(name: impl Into<Name>, metavar: &'static str) -> Opt<T, Req>
+pub fn option<T>(
+    name: impl Into<OptionName>,
+    metavar: &'static str,
+) -> ValueOption<T, Required>
 where
     T: Value,
 {
@@ -888,7 +895,7 @@ where
         require_equals: false,
         global: false,
     };
-    Opt {
+    ValueOption {
         spec,
         decode: Box::new(move |matches| {
             decode_last_value(atom_id, &label, matches)?.ok_or_else(|| {
@@ -901,20 +908,20 @@ where
     }
 }
 
-impl<T, A> Opt<T, A> {
+impl<T, A> ValueOption<T, A> {
     fn with_arity<U, NextArity>(
         mut self,
         arity: Arity,
         default_display: Option<String>,
         build_decode: impl FnOnce(AtomId, String) -> DecodeFunction<U>,
-    ) -> Opt<U, NextArity> {
+    ) -> ValueOption<U, NextArity> {
         let atom_id = self.spec.value.atom_id;
         let label = option_label(self.spec.name);
         self.spec.value.arity = arity;
         if let Some(display) = default_display {
             self.spec.value.default_display = Some(display);
         }
-        Opt {
+        ValueOption {
             spec: self.spec,
             decode: build_decode(atom_id, label),
             marker: PhantomData,
@@ -998,11 +1005,11 @@ impl<T, A> Opt<T, A> {
     }
 }
 
-impl<T> Opt<T, Req>
+impl<T> ValueOption<T, Required>
 where
     T: Value,
 {
-    pub fn default(self, value: T) -> Opt<T, Defaulted>
+    pub fn default(self, value: T) -> ValueOption<T, Defaulted>
     where
         T: Clone,
     {
@@ -1015,35 +1022,39 @@ where
     pub fn default_with(
         self,
         fallback: impl Fn() -> T + 'static,
-    ) -> Opt<T, Defaulted> {
+    ) -> ValueOption<T, Defaulted> {
         self.with_arity(Arity::Defaulted, None, |atom_id, label| {
             decode_default_with(atom_id, label, fallback)
         })
     }
 
-    pub fn optional(self) -> Opt<Option<T>, Optn> {
+    pub fn optional(self) -> ValueOption<Option<T>, Optional> {
         self.with_arity(Arity::Optional, None, decode_optional)
     }
 
-    pub fn many(self) -> Opt<Vec<T>, Many> {
-        self.with_arity(Arity::Many, None, decode_many)
+    pub fn many(self) -> ValueOption<Vec<T>, ZeroOrMore> {
+        self.with_arity(Arity::ZeroOrMore, None, decode_many)
     }
 
-    pub fn many1(self) -> Opt<Vec<T>, Many1> {
-        self.with_arity(Arity::Many1, None, decode_many1)
+    pub fn one_or_more(self) -> ValueOption<Vec<T>, OneOrMore> {
+        self.with_arity(Arity::OneOrMore, None, decode_one_or_more)
     }
 }
 
-impl<T> Opt<Vec<T>, Many1>
+impl<T> ValueOption<Vec<T>, OneOrMore>
 where
     T: Value,
 {
-    pub fn optional(self) -> Opt<Option<Vec<T>>, Optn> {
-        self.with_arity(Arity::Many, None, decode_many1_optional)
+    pub fn optional(self) -> ValueOption<Option<Vec<T>>, Optional> {
+        self.with_arity(
+            Arity::ZeroOrMore,
+            None,
+            decode_one_or_more_optional,
+        )
     }
 }
 
-impl<T, A> Opt<T, A>
+impl<T, A> ValueOption<T, A>
 where
     T: 'static,
 {
@@ -1073,7 +1084,7 @@ where
     }
 }
 
-impl<T, A> IntoParser<T> for Opt<T, A>
+impl<T, A> IntoParser<T> for ValueOption<T, A>
 where
     T: 'static,
 {
@@ -1083,14 +1094,14 @@ where
 }
 
 /// Positional argument (`<GAME_DIR>`, `[PATH]...`).
-pub struct Pos<T, A = Req> {
+pub struct Positional<T, A = Required> {
     spec: PositionalSpec,
     decode: DecodeFunction<T>,
     marker: PhantomData<A>,
 }
 
 /// Define a required positional argument.
-pub fn pos<T>(metavar: &'static str) -> Pos<T, Req>
+pub fn positional<T>(metavar: &'static str) -> Positional<T, Required>
 where
     T: Value,
 {
@@ -1098,9 +1109,9 @@ where
     let label = positional_label(metavar);
     let spec = PositionalSpec {
         value: ValueSpec::new(atom_id, metavar, T::possible_values()),
-        strict_mode: StrictMode::Any,
+        dash_dash_mode: DashDashMode::Any,
     };
-    Pos {
+    Positional {
         spec,
         decode: Box::new(move |matches| {
             decode_last_value(atom_id, &label, matches)?.ok_or_else(|| {
@@ -1113,20 +1124,20 @@ where
     }
 }
 
-impl<T, A> Pos<T, A> {
+impl<T, A> Positional<T, A> {
     fn with_arity<U, NextArity>(
         mut self,
         arity: Arity,
         default_display: Option<String>,
         build_decode: impl FnOnce(AtomId, String) -> DecodeFunction<U>,
-    ) -> Pos<U, NextArity> {
+    ) -> Positional<U, NextArity> {
         let atom_id = self.spec.value.atom_id;
         let label = positional_label(self.spec.value.metavar);
         self.spec.value.arity = arity;
         if let Some(display) = default_display {
             self.spec.value.default_display = Some(display);
         }
-        Pos {
+        Positional {
             spec: self.spec,
             decode: build_decode(atom_id, label),
             marker: PhantomData,
@@ -1153,15 +1164,15 @@ impl<T, A> Pos<T, A> {
 
     /// Match only positional tokens appearing after `--`.
     #[must_use]
-    pub fn strict(mut self) -> Self {
-        self.spec.strict_mode = StrictMode::AfterDashDash;
+    pub fn after_dash_dash(mut self) -> Self {
+        self.spec.dash_dash_mode = DashDashMode::AfterDashDash;
         self
     }
 
     /// Match only positional tokens appearing before `--`.
     #[must_use]
-    pub fn non_strict(mut self) -> Self {
-        self.spec.strict_mode = StrictMode::BeforeDashDash;
+    pub fn before_dash_dash(mut self) -> Self {
+        self.spec.dash_dash_mode = DashDashMode::BeforeDashDash;
         self
     }
 
@@ -1182,11 +1193,11 @@ impl<T, A> Pos<T, A> {
     }
 }
 
-impl<T> Pos<T, Req>
+impl<T> Positional<T, Required>
 where
     T: Value,
 {
-    pub fn default(self, value: T) -> Pos<T, Defaulted>
+    pub fn default(self, value: T) -> Positional<T, Defaulted>
     where
         T: Clone,
     {
@@ -1199,35 +1210,39 @@ where
     pub fn default_with(
         self,
         fallback: impl Fn() -> T + 'static,
-    ) -> Pos<T, Defaulted> {
+    ) -> Positional<T, Defaulted> {
         self.with_arity(Arity::Defaulted, None, |atom_id, label| {
             decode_default_with(atom_id, label, fallback)
         })
     }
 
-    pub fn optional(self) -> Pos<Option<T>, Optn> {
+    pub fn optional(self) -> Positional<Option<T>, Optional> {
         self.with_arity(Arity::Optional, None, decode_optional)
     }
 
-    pub fn many(self) -> Pos<Vec<T>, Many> {
-        self.with_arity(Arity::Many, None, decode_many)
+    pub fn many(self) -> Positional<Vec<T>, ZeroOrMore> {
+        self.with_arity(Arity::ZeroOrMore, None, decode_many)
     }
 
-    pub fn many1(self) -> Pos<Vec<T>, Many1> {
-        self.with_arity(Arity::Many1, None, decode_many1)
+    pub fn one_or_more(self) -> Positional<Vec<T>, OneOrMore> {
+        self.with_arity(Arity::OneOrMore, None, decode_one_or_more)
     }
 }
 
-impl<T> Pos<Vec<T>, Many1>
+impl<T> Positional<Vec<T>, OneOrMore>
 where
     T: Value,
 {
-    pub fn optional(self) -> Pos<Option<Vec<T>>, Optn> {
-        self.with_arity(Arity::Many, None, decode_many1_optional)
+    pub fn optional(self) -> Positional<Option<Vec<T>>, Optional> {
+        self.with_arity(
+            Arity::ZeroOrMore,
+            None,
+            decode_one_or_more_optional,
+        )
     }
 }
 
-impl<T, A> Pos<T, A>
+impl<T, A> Positional<T, A>
 where
     T: 'static,
 {
@@ -1257,7 +1272,7 @@ where
     }
 }
 
-impl<T, A> IntoParser<T> for Pos<T, A>
+impl<T, A> IntoParser<T> for Positional<T, A>
 where
     T: 'static,
 {
@@ -1267,7 +1282,7 @@ where
 }
 
 /// Produce `value` without consuming CLI arguments.
-pub fn pure<T>(value: T) -> Parser<T>
+pub fn constant<T>(value: T) -> Parser<T>
 where
     T: Clone + 'static,
 {
@@ -1511,13 +1526,13 @@ impl EarlyExit {
 }
 
 /// Top-level command or subcommand definition.
-pub struct Cmd<T> {
+pub struct Command<T> {
     spec: CommandSpec,
     decode: DecodeFunction<T>,
 }
 
-impl Cmd<()> {
-    pub fn new(name: impl Into<CmdName>) -> Self {
+impl Command<()> {
+    pub fn new(name: impl Into<CommandName>) -> Self {
         let command_name = name.into();
         Self {
             spec: CommandSpec {
@@ -1537,7 +1552,7 @@ impl Cmd<()> {
     }
 }
 
-impl<T> Cmd<T>
+impl<T> Command<T>
 where
     T: 'static,
 {
@@ -1580,38 +1595,38 @@ where
 
     /// Register a built-in `completion <SHELL>` subcommand handled during parsing.
     #[must_use]
-    pub fn with_completion_cmd(mut self) -> Self {
+    pub fn completion_command(mut self) -> Self {
         self.spec.has_completion = true;
         self
     }
 
     /// Attach an argument/subcommand parser to this command.
-    pub fn parser<U>(mut self, parser: impl IntoParser<U>) -> Cmd<U>
+    pub fn parser<U>(mut self, parser: impl IntoParser<U>) -> Command<U>
     where
         U: 'static,
     {
         let parser = parser.into_parser();
         self.spec.schema = parser.schema;
-        Cmd {
+        Command {
             spec: self.spec,
             decode: parser.decode,
         }
     }
 
     /// Attach a fixed value with no additional arguments.
-    pub fn value<U>(self, value: U) -> Cmd<U>
+    pub fn value<U>(self, value: U) -> Command<U>
     where
         U: Clone + 'static,
     {
-        self.parser(pure(value))
+        self.parser(constant(value))
     }
 
-    pub fn map<U>(self, mapper: impl Fn(T) -> U + 'static) -> Cmd<U>
+    pub fn map<U>(self, mapper: impl Fn(T) -> U + 'static) -> Command<U>
     where
         U: 'static,
     {
         let inner_decode = self.decode;
-        Cmd {
+        Command {
             spec: self.spec,
             decode: Box::new(move |matches| {
                 inner_decode(matches).map(&mapper)
@@ -1620,7 +1635,7 @@ where
     }
 
     /// Parse arguments from `std::env::args_os()`.
-    pub fn parse_env(&self) -> Result<T, EarlyExit> {
+    pub fn parse_process(&self) -> Result<T, EarlyExit> {
         let mut environment_args = std::env::args_os();
         let argv0 = environment_args
             .next()
@@ -1628,14 +1643,14 @@ where
         let raw_args: Vec<OsString> = environment_args.collect();
 
         if let Some(shell_value) = std::env::var_os(COMPLETION_ENV_VAR)
-            && let Ok(shell) = Shell::parse_value(&shell_value)
+            && let Ok(shell) = Shell::parse(&shell_value)
         {
             let candidates = self.complete(argv0, raw_args);
             let output = complete::format_candidates(&candidates, shell);
             return Err(EarlyExit::stdout(output));
         }
 
-        self.parse_argv(argv0, raw_args)
+        self.parse_args_with_argv0(argv0, raw_args)
     }
 
     /// Parse explicit argument tokens using this command's configured name as `argv[0]`.
@@ -1644,11 +1659,11 @@ where
         I: IntoIterator<Item = S>,
         S: Into<OsString>,
     {
-        self.parse_argv(self.spec.name, args)
+        self.parse_args_with_argv0(self.spec.name, args)
     }
 
     /// Parse explicit `argv[0]` and argument tokens (useful for multicall tests).
-    pub fn parse_argv<I, S>(
+    pub fn parse_args_with_argv0<I, S>(
         &self,
         argv0: impl AsRef<OsStr>,
         args: I,
@@ -1706,8 +1721,8 @@ where
     }
 
     /// Parse `std::env::args_os()` or emit diagnostics and exit the process.
-    pub fn run(&self) -> T {
-        match self.parse_env() {
+    pub fn parse_or_exit(&self) -> T {
+        match self.parse_process() {
             Ok(value) => value,
             Err(early_exit) => {
                 let exit_code = early_exit.emit();
@@ -1755,7 +1770,7 @@ where
 
 struct CommandGroup<T> {
     heading: Option<&'static str>,
-    commands: Vec<Cmd<T>>,
+    commands: Vec<Command<T>>,
 }
 
 /// Builder for grouped or flat subcommand sets.
@@ -1775,7 +1790,7 @@ impl<T> Subcommands<T> {
     }
 
     #[must_use]
-    pub fn command(mut self, command: Cmd<T>) -> Self {
+    pub fn command(mut self, command: Command<T>) -> Self {
         if let Some(CommandGroup {
             heading: None,
             commands,
@@ -1795,7 +1810,7 @@ impl<T> Subcommands<T> {
     pub fn group(
         mut self,
         heading: &'static str,
-        commands: impl IntoIterator<Item = Cmd<T>>,
+        commands: impl IntoIterator<Item = Command<T>>,
     ) -> Self {
         self.groups.push(CommandGroup {
             heading: Some(heading),
@@ -1854,7 +1869,7 @@ where
 pub fn subcommands<T, I>(commands: I) -> Parser<T>
 where
     T: 'static,
-    I: IntoIterator<Item = Cmd<T>>,
+    I: IntoIterator<Item = Command<T>>,
 {
     let mut builder = Subcommands::new();
     for command in commands {

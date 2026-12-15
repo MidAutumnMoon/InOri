@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use eros::Context as _;
 use ino_cli as cli;
-use ino_cli::Cmd;
+use ino_cli::Command;
 use ino_color::cprint;
 use ino_color::fg;
 use ino_color::style;
@@ -26,9 +26,9 @@ const SUMMARY: &str = "Trace a symlink to its origin";
 
 const MAX_SYMLINK_FOLLOWS: u64 = 64;
 
-pub fn cmd() -> Cmd<String> {
-    Cmd::new(NAME).about(SUMMARY).parser(
-        cli::pos::<String>("PROGRAM")
+pub fn cmd() -> Command<String> {
+    Command::new(NAME).about(SUMMARY).parser(
+        cli::positional::<String>("PROGRAM")
             .help("Executable name found via $PATH; a path with '/' skips the lookup"),
     )
 }

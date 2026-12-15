@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use ino_cli as cli;
 use ino_cli::Choice;
-use ino_cli::Cmd;
+use ino_cli::Command;
 use ino_cli::Parser;
 use ino_cli::Shell;
 use ino_cli::Subcommands;
@@ -51,17 +51,17 @@ enum Action {
 
 #[test]
 fn named_fields_aliases_require_equals_and_positionals() {
-    let command = Cmd::new("demo").parser(cli::fields!(BuildOpts {
+    let command = Command::new("demo").parser(cli::fields!(BuildOpts {
         verbose: cli::flag('v').count().help("Verbosity"),
-        mode: cli::opt::<Mode>("mode", "MODE")
+        mode: cli::option::<Mode>("mode", "MODE")
             .default(Mode::Light)
             .alias("flavor")
             .hidden_alias("kind")
             .help("Build mode"),
-        output: cli::opt::<PathBuf>(('o', "out"), "PATH")
+        output: cli::option::<PathBuf>(('o', "out"), "PATH")
             .optional()
             .require_equals(),
-        targets: cli::pos::<String>("TARGET").many(),
+        targets: cli::positional::<String>("TARGET").many(),
     }));
 
     let parsed = command
@@ -115,12 +115,12 @@ fn named_fields_aliases_require_equals_and_positionals() {
 
 #[test]
 fn one_of_conflicts_and_qr_usage() {
-    let qr_command = Cmd::new("qr").parser(cli::one_of([
+    let qr_command = Command::new("qr").parser(cli::one_of([
         cli::flag(('c', "clipboard"))
-            .req(Source::Clipboard)
+            .required(Source::Clipboard)
             .help("Read from clipboard"),
         cli::flag(('s', "stdin"))
-            .req(Source::Stdin)
+            .required(Source::Stdin)
             .help("Read from stdin"),
     ]));
 
@@ -151,10 +151,12 @@ fn one_of_conflicts_and_qr_usage() {
 
 #[test]
 fn optional_group_requires_all_members() {
-    let optional_pair: Parser<Option<(u32, u32)>> =
-        cli::zip(cli::opt::<u32>("x", "X"), cli::opt::<u32>("y", "Y"))
-            .optional();
-    let optional_command = Cmd::new("opt").parser(optional_pair);
+    let optional_pair: Parser<Option<(u32, u32)>> = cli::zip(
+        cli::option::<u32>("x", "X"),
+        cli::option::<u32>("y", "Y"),
+    )
+    .optional();
+    let optional_command = Command::new("opt").parser(optional_pair);
     assert_eq!(
         optional_command.parse_args::<[&str; 0], _>([]).unwrap(),
         None
@@ -175,17 +177,19 @@ fn optional_group_requires_all_members() {
 
 #[test]
 fn negative_numbers_and_strict_dash_dash() {
-    let negative_command = Cmd::new("neg")
-        .parser(cli::zip(cli::flag('f'), cli::pos::<i32>("NUM")));
+    let negative_command = Command::new("neg")
+        .parser(cli::zip(cli::flag('f'), cli::positional::<i32>("NUM")));
     assert_eq!(
         negative_command.parse_args(["-f", "-42"]).unwrap(),
         (true, -42)
     );
 
     let strict_command =
-        Cmd::new("strict").parser(cli::fields!(Action::Strict {
-            head: cli::pos::<String>("HEAD").non_strict(),
-            extra: cli::pos::<String>("EXTRA").strict().many(),
+        Command::new("strict").parser(cli::fields!(Action::Strict {
+            head: cli::positional::<String>("HEAD").before_dash_dash(),
+            extra: cli::positional::<String>("EXTRA")
+                .after_dash_dash()
+                .many(),
         }));
     assert_eq!(
         strict_command
@@ -207,34 +211,34 @@ fn multicall_grouped_subcommands_globals_and_completions() {
     }
 
     let build_command =
-        Cmd::new(('b', "build")).about("Build project").parser(
+        Command::new(('b', "build")).about("Build project").parser(
             cli::fields!(BuildOpts {
                 verbose: cli::flag('v').count(),
-                mode: cli::opt::<Mode>("mode", "MODE")
+                mode: cli::option::<Mode>("mode", "MODE")
                     .default(Mode::Light),
-                output: cli::opt::<PathBuf>("out", "PATH").optional(),
-                targets: cli::pos::<String>("TARGET").many(),
+                output: cli::option::<PathBuf>("out", "PATH").optional(),
+                targets: cli::positional::<String>("TARGET").many(),
             })
             .map(Action::Build),
         );
 
-    let qr_command = Cmd::new("qr").about("QR helper").parser(
+    let qr_command = Command::new("qr").about("QR helper").parser(
         cli::one_of([
-            cli::flag(('c', "clipboard")).req(Source::Clipboard),
-            cli::flag(('s', "stdin")).req(Source::Stdin),
+            cli::flag(('c', "clipboard")).required(Source::Clipboard),
+            cli::flag(('s', "stdin")).required(Source::Stdin),
         ])
         .map(Action::Qr),
     );
 
-    let empty_command = Cmd::new("empty")
+    let empty_command = Command::new("empty")
         .about("Do nothing")
         .map(|()| Action::Empty);
 
-    let root = Cmd::new("tool")
+    let root = Command::new("tool")
         .version("1.2.3")
         .multicall()
         .help_if_empty()
-        .with_completion_cmd()
+        .completion_command()
         .parser(cli::fields!(Root {
             trace: cli::flag("trace").global(),
             action: Subcommands::new()
@@ -274,7 +278,9 @@ fn multicall_grouped_subcommands_globals_and_completions() {
     ));
 
     // Multicall argv[0] selects applet directly and keeps its name in usage.
-    let qr_help = root.parse_argv("/usr/bin/qr", ["--help"]).unwrap_err();
+    let qr_help = root
+        .parse_args_with_argv0("/usr/bin/qr", ["--help"])
+        .unwrap_err();
     assert!(
         qr_help
             .message()
@@ -284,8 +290,9 @@ fn multicall_grouped_subcommands_globals_and_completions() {
         qr_help.message()
     );
 
-    let unknown_argv0 =
-        root.parse_argv::<[&str; 0], _>("/tmp/hop", []).unwrap_err();
+    let unknown_argv0 = root
+        .parse_args_with_argv0::<[&str; 0], _>("/tmp/hop", [])
+        .unwrap_err();
     assert!(unknown_argv0.is_stderr());
     assert!(
         unknown_argv0.message().contains("`hop`"),
@@ -346,9 +353,9 @@ fn multicall_grouped_subcommands_globals_and_completions() {
 
 #[test]
 fn accumulates_multiple_decode_errors() {
-    let command = Cmd::new("nums").parser(cli::zip(
-        cli::opt::<u32>("alpha", "N"),
-        cli::opt::<u32>("beta", "N"),
+    let command = Command::new("nums").parser(cli::zip(
+        cli::option::<u32>("alpha", "N"),
+        cli::option::<u32>("beta", "N"),
     ));
     let error = command
         .parse_args(["--alpha", "bad", "--beta", "worse"])
@@ -360,8 +367,8 @@ fn accumulates_multiple_decode_errors() {
 
 #[test]
 fn env_boolean_and_presence_semantics() {
-    let command = Cmd::new("env-test").parser(cli::zip(
-        cli::flag("ask").env("INO_CLI_TEST_ASK"),
+    let command = Command::new("env-test").parser(cli::zip(
+        cli::flag("ask").env_bool("INO_CLI_TEST_ASK"),
         cli::flag("no-color").env_present("INO_CLI_TEST_NO_COLOR"),
     ));
 
@@ -410,8 +417,8 @@ fn env_boolean_and_presence_semantics() {
 
 #[test]
 fn pre_subcommand_errors_help_and_version_are_preserved() {
-    let qr_command = Cmd::new("qr").parser(cli::flag('c'));
-    let root = Cmd::new("tool").version("1.2.3").parser(cli::zip(
+    let qr_command = Command::new("qr").parser(cli::flag('c'));
+    let root = Command::new("tool").version("1.2.3").parser(cli::zip(
         cli::flag("trace").global(),
         Subcommands::new().command(qr_command),
     ));
@@ -443,13 +450,13 @@ fn pre_subcommand_errors_help_and_version_are_preserved() {
 
 #[test]
 fn completion_handles_builtin_subcommand_short_flags_and_clusters() {
-    let build_command = Cmd::new(('b', "build"))
+    let build_command = Command::new(('b', "build"))
         .parser(cli::zip(
             cli::flag('v'),
             cli::zip(
-                cli::opt::<Mode>(('m', "mode"), "MODE")
+                cli::option::<Mode>(('m', "mode"), "MODE")
                     .default(Mode::Light),
-                cli::pos::<String>("TARGET")
+                cli::positional::<String>("TARGET")
                     .complete(|prefix| {
                         ["alpha", "beta"]
                             .into_iter()
@@ -461,8 +468,8 @@ fn completion_handles_builtin_subcommand_short_flags_and_clusters() {
             ),
         ))
         .map(|_| ());
-    let qr_command = Cmd::new("qr");
-    let root = Cmd::new("tool").with_completion_cmd().parser(cli::zip(
+    let qr_command = Command::new("qr");
+    let root = Command::new("tool").completion_command().parser(cli::zip(
         cli::flag('v'),
         Subcommands::new()
             .command(build_command)
@@ -510,8 +517,8 @@ fn completion_handles_builtin_subcommand_short_flags_and_clusters() {
 
 #[test]
 fn strict_before_dash_dash_and_completion_index_after_dash_dash() {
-    let non_strict_only = Cmd::new("non-strict")
-        .parser(cli::pos::<String>("HEAD").non_strict());
+    let non_strict_only = Command::new("non-strict")
+        .parser(cli::positional::<String>("HEAD").before_dash_dash());
     let rejected = non_strict_only
         .parse_args(["main", "--", "extra"])
         .unwrap_err();
@@ -522,9 +529,9 @@ fn strict_before_dash_dash_and_completion_index_after_dash_dash() {
         rejected.message()
     );
 
-    let two_positionals = Cmd::new("pair").parser(cli::zip(
-        cli::pos::<Mode>("FIRST"),
-        cli::pos::<String>("SECOND").complete(|prefix| {
+    let two_positionals = Command::new("pair").parser(cli::zip(
+        cli::positional::<Mode>("FIRST"),
+        cli::positional::<String>("SECOND").complete(|prefix| {
             ["alpha", "beta"]
                 .into_iter()
                 .filter(|item| item.starts_with(prefix))
@@ -548,10 +555,10 @@ fn one_of_with_branch_positionals() {
         Beta(String),
     }
 
-    let command = Cmd::new("branch").parser(cli::one_of([
-        cli::zip(cli::flag('a'), cli::pos::<String>("A"))
+    let command = Command::new("branch").parser(cli::one_of([
+        cli::zip(cli::flag('a'), cli::positional::<String>("A"))
             .map(|(_, value)| Branch::Alpha(value)),
-        cli::zip(cli::flag('b'), cli::pos::<String>("B"))
+        cli::zip(cli::flag('b'), cli::positional::<String>("B"))
             .map(|(_, value)| Branch::Beta(value)),
     ]));
 
@@ -570,8 +577,9 @@ fn one_of_with_branch_positionals() {
 
 #[test]
 fn help_formatting_aliases_overrides_version_value_and_optional_summary() {
-    let build_command = Cmd::new(('b', "build")).about("Build project");
-    let root = Cmd::new("tool").version("1.0.0").parser(cli::zip(
+    let build_command =
+        Command::new(('b', "build")).about("Build project");
+    let root = Command::new("tool").version("1.0.0").parser(cli::zip(
         cli::zip(cli::flag('h'), cli::flag('V')),
         Subcommands::new().command(build_command),
     ));
@@ -585,13 +593,17 @@ fn help_formatting_aliases_overrides_version_value_and_optional_summary() {
     assert!(text.contains("    --version"), "{text}");
 
     let no_version =
-        Cmd::new("no-version").parser(cli::opt::<String>("name", "NAME"));
+        Command::new("no-version")
+            .parser(cli::option::<String>("name", "NAME"));
     assert_eq!(no_version.parse_args(["--name", "-V"]).unwrap(), "-V");
 
-    let optional_three = Cmd::new("optional-group").parser(
+    let optional_three = Command::new("optional-group").parser(
         cli::zip(
-            cli::zip(cli::opt::<u8>("a", "A"), cli::opt::<u8>("b", "B")),
-            cli::opt::<u8>("c", "C"),
+            cli::zip(
+                cli::option::<u8>("a", "A"),
+                cli::option::<u8>("b", "B"),
+            ),
+            cli::option::<u8>("c", "C"),
         )
         .optional(),
     );

@@ -113,10 +113,10 @@ pub struct Denoise {
 #[must_use]
 pub fn denoise_cli() -> Parser<Denoise> {
     cli::fields!(Denoise {
-        mode: cli::opt::<Mode>(('m', "mode"), "MODE")
+        mode: cli::option::<Mode>(('m', "mode"), "MODE")
             .help("Preprocessing mode: artifact, adaptive-blur, fake-pencil, despeckle")
             .default(Denoise::default().mode),
-        strength: cli::opt::<String>(('s', "strength"), "GEOMETRY")
+        strength: cli::option::<String>(('s', "strength"), "GEOMETRY")
             .help(
                 "`ImageMagick` geometry or percentage used by the chosen mode",
             )
@@ -447,12 +447,12 @@ pub struct CleanScan {
 pub fn clean_scan_cli() -> Parser<CleanScan> {
     let defaults = CleanScan::default();
     cli::fields!(CleanScan {
-        black_threshold: cli::opt::<u8>("black-threshold", "PERCENT")
+        black_threshold: cli::option::<u8>("black-threshold", "PERCENT")
             .help(
                 "Luminance percentage snapped to pure black before dithering",
             )
             .default(defaults.black_threshold),
-        white_threshold: cli::opt::<u8>("white-threshold", "PERCENT")
+        white_threshold: cli::option::<u8>("white-threshold", "PERCENT")
             .help(
                 "Luminance percentage snapped to pure white before dithering",
             )

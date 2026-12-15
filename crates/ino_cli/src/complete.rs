@@ -9,7 +9,7 @@ use crate::COMPLETION_ENV_VAR;
 use crate::Candidate;
 use crate::HELP_DESCRIPTION;
 use crate::HELP_FLAG;
-use crate::Name;
+use crate::OptionName;
 use crate::Shell;
 use crate::VERSION_DESCRIPTION;
 use crate::VERSION_FLAG;
@@ -268,7 +268,7 @@ fn complete_value(spec: &ValueSpec, cursor: &str) -> Vec<Candidate> {
 
 fn push_named_candidate(
     candidates: &mut Vec<Candidate>,
-    name: Name,
+    name: OptionName,
     hidden: bool,
     help: Option<&String>,
     cursor: &str,

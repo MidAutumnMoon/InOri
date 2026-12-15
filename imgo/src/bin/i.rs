@@ -23,7 +23,7 @@ use imgo::transcoder::magick::denoise_cli;
 use imgo::transcoder::tomato::Tomato;
 use imgo::transcoder::tomato::cli as tomato_cli;
 use ino_cli as cli;
-use ino_cli::Cmd;
+use ino_cli::Command;
 use rlimit::Resource;
 use tracing::warn;
 
@@ -63,31 +63,31 @@ enum CliOpts {
 }
 
 #[must_use]
-fn cli() -> Cmd<CliOpts> {
-    Cmd::new("i")
+fn cli() -> Command<CliOpts> {
+    Command::new("i")
         .about("Content-aware image planning, review, and batch conversion.")
         .version(env!("CARGO_PKG_VERSION"))
-        .with_completion_cmd()
+        .completion_command()
         .parser(cli::subcommands([
-            Cmd::new("plan")
+            Command::new("plan")
                 .about(
                     "Phase 1: classify, encode review candidates, then stop \
                      for selection.",
                 )
                 .parser(plan_cli().map(CliOpts::Plan)),
-            Cmd::new("run")
+            Command::new("run")
                 .about(
                     "Phase 2: apply selected recipes, reusing reviewed \
                      representative bytes.",
                 )
                 .parser(run_cli().map(CliOpts::Run)),
-            Cmd::new(('a', "avif"))
+            Command::new(('a', "avif"))
                 .about("Directly encode discovered pictures to AVIF.")
                 .parser(cli::fields!(CliOpts::Avif {
                     transcoder: avif_cli(),
                     shared: shared_cli(),
                 })),
-            Cmd::new(('j', "jxl"))
+            Command::new(('j', "jxl"))
                 .about(
                     "Directly encode discovered pictures to mathematically \
                      lossless JXL.",
@@ -96,7 +96,7 @@ fn cli() -> Cmd<CliOpts> {
                     transcoder: jxl_cli(),
                     shared: shared_cli(),
                 })),
-            Cmd::new(('d', "denoise"))
+            Command::new(('d', "denoise"))
                 .about(
                     "Apply one `ImageMagick` denoise operation and emit PNG.",
                 )
@@ -104,7 +104,7 @@ fn cli() -> Cmd<CliOpts> {
                     transcoder: denoise_cli(),
                     shared: shared_cli(),
                 })),
-            Cmd::new(('c', "clean-scan"))
+            Command::new(('c', "clean-scan"))
                 .about(
                     "Convert near-bilevel manga scans to 2-bit \
                      Floyd-Steinberg PNG. Color pages are skipped.",
@@ -113,7 +113,7 @@ fn cli() -> Cmd<CliOpts> {
                     transcoder: clean_scan_cli(),
                     shared: shared_cli(),
                 })),
-            Cmd::new(('t', "tomato"))
+            Command::new(('t', "tomato"))
                 .about(
                     "番茄图: scramble/descramble via a Gilbert-curve pixel \
                      permutation.",
@@ -141,7 +141,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> eros::Result<()> {
-    let options = cli().run();
+    let options = cli().parse_or_exit();
 
     match Resource::NOFILE.get() {
         Ok((_, hard)) => {

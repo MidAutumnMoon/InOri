@@ -16,6 +16,7 @@ use crate::schema::COMPLETION_APPLET_METAVAR;
 use crate::schema::COMPLETION_SHELL_METAVAR;
 use crate::schema::CommandId;
 use crate::schema::CommandSpec;
+use crate::schema::DashDashMode;
 use crate::schema::FlagEnv;
 use crate::schema::FlagSpec;
 use crate::schema::MatchedValue;
@@ -25,7 +26,6 @@ use crate::schema::ROOT_SCOPE_DEPTH;
 use crate::schema::RawMatches;
 use crate::schema::Schema;
 use crate::schema::ScopeSpecs;
-use crate::schema::StrictMode;
 
 #[derive(Clone, Copy)]
 enum EarlyRequest<'command> {
@@ -700,8 +700,7 @@ fn extract_builtin_completion<'command>(
             "missing required argument `<{COMPLETION_SHELL_METAVAR}>`"
         )]);
     };
-    let shell =
-        Shell::parse_value(&shell_match.raw).map_err(|reason| {
+    let shell = Shell::parse(&shell_match.raw).map_err(|reason| {
             vec![format!(
                 "invalid value `{}` for <{COMPLETION_SHELL_METAVAR}>: {reason}",
                 shell_match.raw.to_string_lossy()
@@ -836,7 +835,7 @@ fn positional_take_count(
         Arity::Required | Arity::Optional | Arity::Defaulted => {
             usize::from(available > 0)
         }
-        Arity::Many | Arity::Many1 => available,
+        Arity::ZeroOrMore | Arity::OneOrMore => available,
     }
 }
 
@@ -881,9 +880,9 @@ fn distribute_positional_tokens<'command>(
     // `walk_tokens` emits `!after_dash_dash` before `after_dash_dash`.
     let dash_dash_split =
         tokens.partition_point(|token| !token.after_dash_dash);
-    let has_after_dash_dash = positionals
-        .iter()
-        .any(|entry| entry.spec.strict_mode == StrictMode::AfterDashDash);
+    let has_after_dash_dash = positionals.iter().any(|entry| {
+        entry.spec.dash_dash_mode == DashDashMode::AfterDashDash
+    });
 
     if has_after_dash_dash {
         let before_dash_dash_entries: Vec<PositionalEntry<'command>> =
@@ -891,7 +890,8 @@ fn distribute_positional_tokens<'command>(
                 .iter()
                 .copied()
                 .filter(|entry| {
-                    entry.spec.strict_mode != StrictMode::AfterDashDash
+                    entry.spec.dash_dash_mode
+                        != DashDashMode::AfterDashDash
                 })
                 .collect();
         let after_dash_dash_entries: Vec<PositionalEntry<'command>> =
@@ -899,7 +899,8 @@ fn distribute_positional_tokens<'command>(
                 .iter()
                 .copied()
                 .filter(|entry| {
-                    entry.spec.strict_mode == StrictMode::AfterDashDash
+                    entry.spec.dash_dash_mode
+                        == DashDashMode::AfterDashDash
                 })
                 .collect();
         distribute_range(
@@ -919,9 +920,9 @@ fn distribute_positional_tokens<'command>(
         return;
     }
 
-    let has_before_dash_dash = positionals
-        .iter()
-        .any(|entry| entry.spec.strict_mode == StrictMode::BeforeDashDash);
+    let has_before_dash_dash = positionals.iter().any(|entry| {
+        entry.spec.dash_dash_mode == DashDashMode::BeforeDashDash
+    });
     if !has_before_dash_dash {
         distribute_range(
             positionals,
@@ -943,10 +944,10 @@ fn distribute_positional_tokens<'command>(
             if !is_required_positional(later) {
                 continue;
             }
-            match later.spec.strict_mode {
-                StrictMode::BeforeDashDash => required_before += 1,
-                StrictMode::Any => required_any += 1,
-                StrictMode::AfterDashDash => {}
+            match later.spec.dash_dash_mode {
+                DashDashMode::BeforeDashDash => required_before += 1,
+                DashDashMode::Any => required_any += 1,
+                DashDashMode::AfterDashDash => {}
             }
         }
 
@@ -954,7 +955,7 @@ fn distribute_positional_tokens<'command>(
             dash_dash_split.saturating_sub(before_cursor);
         let after_remaining = tokens.len().saturating_sub(after_cursor);
 
-        if entry.spec.strict_mode == StrictMode::BeforeDashDash {
+        if entry.spec.dash_dash_mode == DashDashMode::BeforeDashDash {
             let required_any_overflow =
                 required_any.saturating_sub(after_remaining);
             let token_count = positional_take_count(

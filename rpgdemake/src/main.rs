@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use eros::Context as _;
 use ino_cli as cli;
 use ino_cli::Choice;
-use ino_cli::Cmd;
+use ino_cli::Command;
 use tap::Pipe as _;
 use tracing::debug;
 
@@ -40,23 +40,23 @@ struct CliOpts {
     game_dir: PathBuf,
 }
 
-fn cli() -> Cmd<CliOpts> {
-    Cmd::new("rpgdemake")
+fn cli() -> Command<CliOpts> {
+    Command::new("rpgdemake")
         .about("A simple CLI tool for batch decrypting RPG Maker MV/MZ assets")
         .version(env!("CARGO_PKG_VERSION"))
-        .with_completion_cmd()
+        .completion_command()
         .parser(cli::fields!(CliOpts {
-            mode: cli::opt::<Mode>("mode", "MODE")
+            mode: cli::option::<Mode>("mode", "MODE")
                 .help("Decryption mode: `light` restores PNG headers only, `full` all assets")
                 .default(Mode::Light),
-            game_dir: cli::pos::<PathBuf>("GAME_DIR")
+            game_dir: cli::positional::<PathBuf>("GAME_DIR")
                 .help("Path to the directory containing the game"),
         }))
 }
 
 fn main() -> ExitCode {
     let _log_guard = ino_tracing::init_tracing_subscriber();
-    let cliopts = match cli().parse_env() {
+    let cliopts = match cli().parse_process() {
         Ok(opts) => opts,
         Err(early) => return early.emit(),
     };

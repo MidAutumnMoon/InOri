@@ -125,13 +125,13 @@ pub struct Avif {
 #[must_use]
 pub fn cli() -> Parser<Avif> {
     cli::fields!(Avif {
-        quality: cli::opt::<u8>(('q', "quality"), "QUALITY")
+        quality: cli::option::<u8>(('q', "quality"), "QUALITY")
             .help("Color quality 0..=100; even 100 can lose chroma")
             .default(Avif::default().quality),
-        depth: cli::opt::<u8>("depth", "DEPTH")
+        depth: cli::option::<u8>("depth", "DEPTH")
             .help("Encoded channel depth: 8, 10, or 12")
             .default(Avif::default().depth),
-        chroma: cli::opt::<Chroma>("chroma", "CHROMA")
+        chroma: cli::option::<Chroma>("chroma", "CHROMA")
             .help(
                 "Chroma sampling. `auto` keeps grayscale monochrome and color \
                  PNGs 4:4:4",
@@ -140,7 +140,7 @@ pub fn cli() -> Parser<Avif> {
         grain: cli::flag("grain").help(
             "Synthesize film grain; helps grainy art, harms crisp screentone",
         ),
-        speed: cli::opt::<u8>("speed", "SPEED")
+        speed: cli::option::<u8>("speed", "SPEED")
             .help("Encoder speed in 0..=10. Lower is slower")
             .default(Avif::default().speed),
     })

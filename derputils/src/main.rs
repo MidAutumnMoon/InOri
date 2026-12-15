@@ -7,7 +7,7 @@ const BIN_NAME: &str = "derputils";
 fn main() -> ExitCode {
     let _log_guard = ino_tracing::init_tracing_subscriber();
 
-    let action = match applets::command::cli().parse_env() {
+    let action = match applets::command::cli().parse_process() {
         Ok(action) => action,
         Err(early) => return early.emit(),
     };

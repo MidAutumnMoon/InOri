@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use ino_cli::Cmd;
+use ino_cli::Command;
 use ino_cli::Subcommands;
 
 use super::hops;
@@ -17,7 +17,7 @@ pub enum Action {
     Hops(String),
 }
 
-pub fn cli() -> Cmd<Action> {
+pub fn cli() -> Command<Action> {
     let applets = Subcommands::new()
         .group(
             "Generators",
@@ -34,11 +34,11 @@ pub fn cli() -> Cmd<Action> {
             ],
         );
 
-    Cmd::new(BIN_NAME)
+    Command::new(BIN_NAME)
         .version(env!("CARGO_PKG_VERSION"))
         .multicall()
         .help_if_empty()
-        .with_completion_cmd()
+        .completion_command()
         .parser(applets)
 }
 
@@ -113,11 +113,13 @@ mod tests {
 
     #[test]
     fn multicall_routes_via_argv0() {
-        let action = cli().parse_argv("qr", ["--clipboard"]).unwrap();
+        let action =
+            cli().parse_args_with_argv0("qr", ["--clipboard"]).unwrap();
         assert!(matches!(action, Action::Qr(qr::Source::Clipboard)));
 
-        let unknown =
-            cli().parse_argv::<[&str; 0], _>("hop", []).unwrap_err();
+        let unknown = cli()
+            .parse_args_with_argv0::<[&str; 0], _>("hop", [])
+            .unwrap_err();
         assert!(unknown.is_stderr());
         assert!(
             unknown.message().contains("`hop`"),

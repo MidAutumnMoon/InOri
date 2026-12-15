@@ -10,19 +10,19 @@ use crate::COMPLETION_COMMAND;
 use crate::HELP_DESCRIPTION;
 use crate::HELP_LONG;
 use crate::HELP_SHORT;
-use crate::Name;
+use crate::OptionName;
 use crate::VERSION_DESCRIPTION;
 use crate::VERSION_LONG;
 use crate::VERSION_SHORT;
 use crate::schema::Arity;
 use crate::schema::CommandGroupSpec;
 use crate::schema::CommandSpec;
+use crate::schema::DashDashMode;
 use crate::schema::FlagSpec;
 use crate::schema::OptionSpec;
 use crate::schema::PositionalSpec;
 use crate::schema::Schema;
 use crate::schema::ScopeSpecs;
-use crate::schema::StrictMode;
 use crate::schema::ValueSpec;
 
 const ROW_INDENT: &str = "    ";
@@ -201,9 +201,9 @@ pub fn render_help(
     let help_name = if local_specs.has_short(HELP_SHORT)
         || globals.has_short(HELP_SHORT)
     {
-        Name::from(HELP_LONG)
+        OptionName::from(HELP_LONG)
     } else {
-        Name::from((HELP_SHORT, HELP_LONG))
+        OptionName::from((HELP_SHORT, HELP_LONG))
     };
     ungrouped_options.push(HelpRow {
         syntax: help_name.display_help(),
@@ -214,9 +214,9 @@ pub fn render_help(
         let version_name = if local_specs.has_short(VERSION_SHORT)
             || globals.has_short(VERSION_SHORT)
         {
-            Name::from(VERSION_LONG)
+            OptionName::from(VERSION_LONG)
         } else {
-            Name::from((VERSION_SHORT, VERSION_LONG))
+            OptionName::from((VERSION_SHORT, VERSION_LONG))
         };
         ungrouped_options.push(HelpRow {
             syntax: version_name.display_help(),
@@ -453,7 +453,7 @@ fn push_option_row(
 }
 
 fn format_named_syntax(
-    name: Name,
+    name: OptionName,
     visible_aliases: &[&'static str],
     value_syntax: Option<&ValueSyntax>,
 ) -> String {
@@ -544,7 +544,7 @@ fn format_positional_usage(
             Arity::Required | Arity::Optional | Arity::Defaulted => {
                 Arity::Optional
             }
-            Arity::Many | Arity::Many1 => Arity::Many,
+            Arity::ZeroOrMore | Arity::OneOrMore => Arity::ZeroOrMore,
         }
     } else {
         spec.value.arity
@@ -553,15 +553,17 @@ fn format_positional_usage(
     let base_usage = match effective_arity {
         Arity::Required => format!("<{metavar}>"),
         Arity::Optional | Arity::Defaulted => format!("[{metavar}]"),
-        Arity::Many => format!("[{metavar}]..."),
-        Arity::Many1 => format!("<{metavar}>..."),
+        Arity::ZeroOrMore => format!("[{metavar}]..."),
+        Arity::OneOrMore => format!("<{metavar}>..."),
     };
-    if spec.strict_mode == StrictMode::AfterDashDash {
+    if spec.dash_dash_mode == DashDashMode::AfterDashDash {
         match effective_arity {
-            Arity::Optional | Arity::Defaulted | Arity::Many => {
+            Arity::Optional | Arity::Defaulted | Arity::ZeroOrMore => {
                 format!("[-- {}]", base_usage.trim_matches(['[', ']']))
             }
-            Arity::Required | Arity::Many1 => format!("-- {base_usage}"),
+            Arity::Required | Arity::OneOrMore => {
+                format!("-- {base_usage}")
+            }
         }
     } else {
         base_usage

@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use eros::Context as _;
 use gix_discover::upwards;
-use ino_cli::Cmd;
+use ino_cli::Command;
 use tracing::debug;
 use tracing::instrument;
 use tracing::trace;
@@ -19,8 +19,8 @@ const SUMMARY: &str = "Find upward boundaries that `feel` right";
 
 const NIX_STORE: &str = "/nix/store";
 
-pub fn cmd() -> Cmd<()> {
-    Cmd::new(NAME).about(SUMMARY)
+pub fn cmd() -> Command<()> {
+    Command::new(NAME).about(SUMMARY)
 }
 
 #[instrument]

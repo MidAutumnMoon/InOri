@@ -64,21 +64,21 @@ impl SharedOpts {
 #[must_use]
 pub fn shared_cli() -> Parser<SharedOpts> {
     cli::fields!(SharedOpts {
-        workspace: cli::opt::<PathBuf>(('W', "workspace"), "DIR")
+        workspace: cli::option::<PathBuf>(('W', "workspace"), "DIR")
             .help("Starting point for discovery and the `.backup` tree. Defaults to PWD")
             .optional(),
         no_backup: cli::flag(('N', "no-backup")).help(
             "Keep originals in place instead of moving them to `.backup`",
         ),
-        jobs: cli::opt::<NonZeroU64>(('J', "jobs"), "N")
+        jobs: cli::option::<NonZeroU64>(('J', "jobs"), "N")
             .help("Images processed concurrently; expensive encoders default to one")
             .optional(),
         no_recursive: cli::flag(('R', "no-recursive")).help(
             "Only discover immediate children of each selected directory",
         ),
-        manual_selection: cli::pos::<PathBuf>("PATH")
+        manual_selection: cli::positional::<PathBuf>("PATH")
             .help("Explicit files or directories. Manual selection keeps originals")
-            .many1()
+            .one_or_more()
             .optional(),
     })
 }

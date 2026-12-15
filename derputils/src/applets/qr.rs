@@ -5,7 +5,6 @@ use std::process::ExitCode;
 
 use eros::Context as _;
 use ino_cli as cli;
-use ino_cli::Cmd;
 use tracing::debug;
 
 const NAME: &str = "qr";
@@ -18,13 +17,13 @@ pub enum Source {
     Stdin,
 }
 
-pub fn cmd() -> Cmd<Source> {
-    Cmd::new(NAME).about(SUMMARY).parser(cli::one_of([
+pub fn cmd() -> cli::Command<Source> {
+    cli::Command::new(NAME).about(SUMMARY).parser(cli::one_of([
         cli::flag(('c', "clipboard"))
-            .req(Source::Clipboard)
+            .required(Source::Clipboard)
             .help("Use the content of the clipboard as the QR code"),
         cli::flag(('s', "stdin"))
-            .req(Source::Stdin)
+            .required(Source::Stdin)
             .help("Read standard input as the QR code"),
     ]))
 }
