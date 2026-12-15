@@ -4,29 +4,18 @@ use std::fmt;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use crate::COMPLETION_ABOUT;
-use crate::COMPLETION_COMMAND;
 use crate::Candidate;
-use crate::Choice as _;
 use crate::OptionName;
-use crate::Shell;
 
-pub const COMPLETION_SHELL_METAVAR: &str = "SHELL";
-pub const COMPLETION_APPLET_METAVAR: &str = "APPLET";
 pub const ROOT_SCOPE_DEPTH: usize = 0;
 
-static NEXT_ATOM_ID: AtomicUsize =
-    AtomicUsize::new(AtomId::COMPLETION_APPLET.0 + 1);
-static NEXT_COMMAND_ID: AtomicUsize =
-    AtomicUsize::new(CommandId::COMPLETION.0 + 1);
+static NEXT_ATOM_ID: AtomicUsize = AtomicUsize::new(1);
+static NEXT_COMMAND_ID: AtomicUsize = AtomicUsize::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AtomId(pub usize);
 
 impl AtomId {
-    pub const COMPLETION_SHELL: Self = Self(1);
-    pub const COMPLETION_APPLET: Self = Self(2);
-
     pub fn next() -> Self {
         Self(NEXT_ATOM_ID.fetch_add(1, Ordering::Relaxed))
     }
@@ -36,8 +25,6 @@ impl AtomId {
 pub struct CommandId(pub usize);
 
 impl CommandId {
-    pub const COMPLETION: Self = Self(1);
-
     pub fn next() -> Self {
         Self(NEXT_COMMAND_ID.fetch_add(1, Ordering::Relaxed))
     }
@@ -178,50 +165,21 @@ pub struct CommandSpec {
 }
 
 impl CommandSpec {
-    pub fn builtin_completion_spec(&self) -> Option<Self> {
-        if !self.has_completion {
-            return None;
+    pub fn name_and_aliases(
+        &self,
+    ) -> impl Iterator<Item = &'static str> + '_ {
+        std::iter::once(self.name).chain(self.aliases.iter().copied())
+    }
+
+    pub fn root_commands<'command>(
+        &'command self,
+        completion_spec: Option<&'command Self>,
+    ) -> Vec<&'command Self> {
+        let mut commands = self.schema.top_commands();
+        if let Some(completion) = completion_spec {
+            commands.push(completion);
         }
-        let mut shell_spec = ValueSpec::new(
-            AtomId::COMPLETION_SHELL,
-            COMPLETION_SHELL_METAVAR,
-            Shell::VARIANTS.iter().map(|&(label, _)| label).collect(),
-        );
-        shell_spec.help =
-            Some("Target shell: bash, zsh, fish, elvish".to_owned());
-        let shell_positional = Schema::Positional(PositionalSpec {
-            value: shell_spec,
-            dash_dash_mode: DashDashMode::Any,
-        });
-        let schema = if self.schema.top_commands().is_empty() {
-            shell_positional
-        } else {
-            let mut applet_spec = ValueSpec::new(
-                AtomId::COMPLETION_APPLET,
-                COMPLETION_APPLET_METAVAR,
-                Vec::new(),
-            );
-            applet_spec.help =
-                Some("Subcommand name (omit for all)".to_owned());
-            applet_spec.arity = Arity::Optional;
-            let applet_positional = Schema::Positional(PositionalSpec {
-                value: applet_spec,
-                dash_dash_mode: DashDashMode::Any,
-            });
-            Schema::All(vec![shell_positional, applet_positional])
-        };
-        Some(Self {
-            command_id: CommandId::COMPLETION,
-            name: COMPLETION_COMMAND,
-            short: None,
-            aliases: Vec::new(),
-            about: Some(COMPLETION_ABOUT.to_owned()),
-            version: None,
-            help_if_empty: false,
-            multicall: false,
-            has_completion: false,
-            schema,
-        })
+        commands
     }
 }
 
@@ -333,6 +291,22 @@ impl Schema {
         }
     }
 
+    pub fn has_subcommands(&self) -> bool {
+        match self {
+            Self::Subcommands(_) => true,
+            Self::All(items) | Self::OneOf(items) => {
+                items.iter().any(Self::has_subcommands)
+            }
+            Self::Group { inner, .. } | Self::Optional(inner) => {
+                inner.has_subcommands()
+            }
+            Self::Empty
+            | Self::Flag(_)
+            | Self::Option(_)
+            | Self::Positional(_) => false,
+        }
+    }
+
     pub fn collect_positional_specs<'schema>(
         &'schema self,
         specs: &mut Vec<&'schema PositionalSpec>,
@@ -408,6 +382,13 @@ impl<T> Clone for Scoped<'_, T> {
 
 impl<T> Copy for Scoped<'_, T> {}
 
+pub struct ResolvedScope<'command> {
+    pub path: Vec<&'command str>,
+    pub command: &'command CommandSpec,
+    pub is_root: bool,
+    pub globals: ScopeSpecs<'command>,
+}
+
 #[derive(Default, Clone)]
 pub struct ScopeSpecs<'command> {
     pub flags: Vec<Scoped<'command, FlagSpec>>,
@@ -428,12 +409,11 @@ impl<'command> ScopeSpecs<'command> {
             current_depth,
             false,
         );
-        specs.commands = current.schema.top_commands();
-        if current_depth == ROOT_SCOPE_DEPTH
-            && let Some(completion) = completion_spec
-        {
-            specs.commands.push(completion);
-        }
+        specs.commands = if current_depth == ROOT_SCOPE_DEPTH {
+            current.root_commands(completion_spec)
+        } else {
+            current.schema.top_commands()
+        };
         for (depth, ancestor) in ancestors.into_iter().enumerate() {
             specs.collect_flags_and_options(&ancestor.schema, depth, true);
         }
@@ -506,20 +486,48 @@ impl<'command> ScopeSpecs<'command> {
         &self,
         long_name: &str,
     ) -> Option<Scoped<'command, OptionSpec>> {
-        self.options
-            .iter()
-            .copied()
-            .find(|entry| option_matches_long(entry.spec, long_name))
+        self.options.iter().copied().find(|entry| {
+            matches_long(
+                entry.spec.name,
+                &entry.spec.visible_aliases,
+                &entry.spec.hidden_aliases,
+                long_name,
+            )
+        })
     }
 
     pub fn find_flag_long(
         &self,
         long_name: &str,
     ) -> Option<Scoped<'command, FlagSpec>> {
-        self.flags
-            .iter()
-            .copied()
-            .find(|entry| flag_matches_long(entry.spec, long_name))
+        self.flags.iter().copied().find(|entry| {
+            matches_long(
+                entry.spec.name,
+                &entry.spec.visible_aliases,
+                &entry.spec.hidden_aliases,
+                long_name,
+            )
+        })
+    }
+
+    pub fn visible_long_names(
+        &self,
+    ) -> impl Iterator<Item = &'static str> + '_ {
+        let flag_names = self.flags.iter().flat_map(|entry| {
+            spec_visible_long_names(
+                entry.spec.name,
+                &entry.spec.visible_aliases,
+                entry.spec.hidden,
+            )
+        });
+        let option_names = self.options.iter().flat_map(|entry| {
+            spec_visible_long_names(
+                entry.spec.name,
+                &entry.spec.visible_aliases,
+                entry.spec.value.hidden,
+            )
+        });
+        flag_names.chain(option_names)
     }
 
     pub fn find_option_short(
@@ -547,26 +555,44 @@ impl<'command> ScopeSpecs<'command> {
         word: &str,
     ) -> Option<&'command CommandSpec> {
         self.commands.iter().copied().find(|command| {
-            command.name == word
+            command.name_and_aliases().any(|name| name == word)
                 || command.short.is_some_and(|short_char| {
                     word.len() == short_char.len_utf8()
                         && word.starts_with(short_char)
                 })
-                || command.aliases.contains(&word)
         })
     }
 }
 
-fn option_matches_long(option: &OptionSpec, long_name: &str) -> bool {
-    option.name.long_name() == Some(long_name)
-        || option.visible_aliases.contains(&long_name)
-        || option.hidden_aliases.contains(&long_name)
+fn long_name_and_visible_aliases<'spec>(
+    name: OptionName,
+    visible_aliases: &'spec [&'static str],
+) -> impl Iterator<Item = &'static str> + 'spec {
+    name.long_name()
+        .into_iter()
+        .chain(visible_aliases.iter().copied())
 }
 
-fn flag_matches_long(flag: &FlagSpec, long_name: &str) -> bool {
-    flag.name.long_name() == Some(long_name)
-        || flag.visible_aliases.contains(&long_name)
-        || flag.hidden_aliases.contains(&long_name)
+fn spec_visible_long_names<'spec>(
+    name: OptionName,
+    visible_aliases: &'spec [&'static str],
+    hidden: bool,
+) -> impl Iterator<Item = &'static str> + 'spec {
+    (!hidden)
+        .then(|| long_name_and_visible_aliases(name, visible_aliases))
+        .into_iter()
+        .flatten()
+}
+
+fn matches_long(
+    name: OptionName,
+    visible_aliases: &[&'static str],
+    hidden_aliases: &[&'static str],
+    long_name: &str,
+) -> bool {
+    long_name_and_visible_aliases(name, visible_aliases)
+        .chain(hidden_aliases.iter().copied())
+        .any(|candidate| candidate == long_name)
 }
 
 #[derive(Debug, Clone)]
@@ -604,7 +630,7 @@ impl RawMatches {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct DecodeErrors(Vec<String>);
 
 impl DecodeErrors {

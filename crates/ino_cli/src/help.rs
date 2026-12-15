@@ -8,6 +8,7 @@ use unicode_width::UnicodeWidthStr as _;
 use crate::COMPLETION_ABOUT;
 use crate::COMPLETION_COMMAND;
 use crate::HELP_DESCRIPTION;
+use crate::HELP_FLAG;
 use crate::HELP_LONG;
 use crate::HELP_SHORT;
 use crate::OptionName;
@@ -16,11 +17,11 @@ use crate::VERSION_LONG;
 use crate::VERSION_SHORT;
 use crate::schema::Arity;
 use crate::schema::CommandGroupSpec;
-use crate::schema::CommandSpec;
 use crate::schema::DashDashMode;
 use crate::schema::FlagSpec;
 use crate::schema::OptionSpec;
 use crate::schema::PositionalSpec;
+use crate::schema::ResolvedScope;
 use crate::schema::Schema;
 use crate::schema::ScopeSpecs;
 use crate::schema::ValueSpec;
@@ -29,7 +30,7 @@ const ROW_INDENT: &str = "    ";
 const COLUMN_GAP: usize = 2;
 const MAX_INLINE_OPTIONAL_OPTIONS: usize = 2;
 
-pub struct RenderedHelp {
+pub struct RenderedText {
     pub plain: String,
     pub colored: String,
 }
@@ -39,14 +40,15 @@ enum TextStyle {
     Heading,
     Syntax,
     Dim,
+    Error,
 }
 
-struct HelpWriter {
+struct StyledWriter {
     plain: String,
     colored: String,
 }
 
-impl HelpWriter {
+impl StyledWriter {
     fn new() -> Self {
         Self {
             plain: String::new(),
@@ -84,12 +86,16 @@ impl HelpWriter {
         self.push_styled(TextStyle::Dim, text);
     }
 
+    fn push_error(&mut self, text: &str) {
+        self.push_styled(TextStyle::Error, text);
+    }
+
     fn newline(&mut self) {
         self.push_plain("\n");
     }
 
-    fn finish(self) -> RenderedHelp {
-        RenderedHelp {
+    fn finish(self) -> RenderedText {
+        RenderedText {
             plain: self.plain,
             colored: self.colored,
         }
@@ -124,42 +130,58 @@ fn push_style_prefix(output: &mut String, text_style: TextStyle) {
                 format_args!("\x1b[{}m", style::Dim::ATTR),
             );
         }
+        TextStyle::Error => write_formatted(
+            output,
+            format_args!("\x1b[{};{}m", fg::Red::ATTR, style::Bold::ATTR),
+        ),
     }
 }
 
-pub fn render_help(
-    command_path: &[&str],
-    command: &CommandSpec,
-    is_root: bool,
-    globals: &ScopeSpecs<'_>,
-) -> RenderedHelp {
-    let mut writer = HelpWriter::new();
+pub fn render_error(
+    messages: &[String],
+    scope: Option<&ResolvedScope<'_>>,
+    fallback_command_name: &str,
+) -> RenderedText {
+    let mut writer = StyledWriter::new();
+    for message in messages {
+        writer.push_error("Error:");
+        writer.push_plain(" ");
+        writer.push_plain(message);
+        writer.newline();
+    }
+    writer.newline();
+
+    let command_display = scope.map_or_else(
+        || fallback_command_name.to_owned(),
+        |resolved_scope| {
+            write_usage_line(&mut writer, resolved_scope);
+            resolved_scope.path.join(" ")
+        },
+    );
+    writer.push_plain(&format!(
+        "Try `{command_display} {HELP_FLAG}` for more information.\n"
+    ));
+
+    writer.finish()
+}
+
+pub fn render_help(scope: &ResolvedScope<'_>) -> RenderedText {
+    let command = scope.command;
+    let globals = &scope.globals;
+    let mut writer = StyledWriter::new();
 
     if let Some(about) = &command.about {
         writer.push_plain(about.trim_end());
         writer.push_plain("\n\n");
     }
 
-    let include_completion = is_root && command.has_completion;
+    let include_completion = scope.is_root && command.has_completion;
     let mut subcommand_groups = Vec::new();
     command
         .schema
         .collect_subcommand_groups(&mut subcommand_groups);
 
-    writer.push_heading("Usage:");
-    writer.push_plain(" ");
-    writer.push_plain(&command_path.join(" "));
-    let usage = render_usage(
-        &command.schema,
-        include_completion,
-        &subcommand_groups,
-        globals,
-    );
-    if !usage.is_empty() {
-        writer.push_plain(" ");
-        writer.push_plain(&usage);
-    }
-    writer.newline();
+    write_usage_line(&mut writer, scope);
 
     let mut positional_specs = Vec::new();
     command
@@ -264,7 +286,19 @@ struct ValueSyntax {
     require_equals: bool,
 }
 
-fn write_rows(writer: &mut HelpWriter, rows: &[HelpRow]) {
+fn write_usage_line(writer: &mut StyledWriter, scope: &ResolvedScope<'_>) {
+    writer.push_heading("Usage:");
+    writer.push_plain(" ");
+    writer.push_plain(&scope.path.join(" "));
+    let usage = render_usage(&scope.command.schema, &scope.globals);
+    if !usage.is_empty() {
+        writer.push_plain(" ");
+        writer.push_plain(&usage);
+    }
+    writer.newline();
+}
+
+fn write_rows(writer: &mut StyledWriter, rows: &[HelpRow]) {
     let max_syntax_width =
         rows.iter().map(|row| row.syntax.width()).max().unwrap_or(0);
     for row in rows {
@@ -297,7 +331,7 @@ fn write_rows(writer: &mut HelpWriter, rows: &[HelpRow]) {
 }
 
 fn render_command_sections(
-    writer: &mut HelpWriter,
+    writer: &mut StyledWriter,
     groups: &[&CommandGroupSpec],
     include_completion: bool,
 ) {
@@ -570,12 +604,7 @@ fn format_positional_usage(
     }
 }
 
-fn render_usage(
-    schema: &Schema,
-    include_completion: bool,
-    subcommand_groups: &[&CommandGroupSpec],
-    globals: &ScopeSpecs<'_>,
-) -> String {
+fn render_usage(schema: &Schema, globals: &ScopeSpecs<'_>) -> String {
     let optional_named_count = count_optional_named(schema, false)
         + globals
             .flags
@@ -588,11 +617,9 @@ fn render_usage(
             .filter(|entry| !entry.spec.value.hidden)
             .count();
 
-    let schema_has_subcommands = !subcommand_groups.is_empty();
-    let has_subcommands = schema_has_subcommands || include_completion;
     let summarize_optional_options = optional_named_count
         > MAX_INLINE_OPTIONAL_OPTIONS
-        || has_subcommands;
+        || schema.has_subcommands();
 
     let mut parts = Vec::new();
     if summarize_optional_options && optional_named_count > 0 {
@@ -604,9 +631,6 @@ fn render_usage(
         false,
         &mut parts,
     );
-    if has_subcommands && !schema_has_subcommands {
-        parts.push("<COMMAND>".to_owned());
-    }
     parts.join(" ")
 }
 
@@ -722,9 +746,9 @@ fn collect_usage_parts(
         }
         Schema::Subcommands(_) => {
             if inside_optional {
-                parts.push("[COMMAND] [OPTIONS]...".to_owned());
+                parts.push("[COMMAND] [ARGS]...".to_owned());
             } else {
-                parts.push("<COMMAND> [OPTIONS]...".to_owned());
+                parts.push("<COMMAND> [ARGS]...".to_owned());
             }
         }
         Schema::Group { inner, .. } => {

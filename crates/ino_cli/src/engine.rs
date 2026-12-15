@@ -6,15 +6,9 @@ use std::path::Path;
 
 use crate::HELP_LONG;
 use crate::HELP_SHORT;
-use crate::Shell;
 use crate::VERSION_LONG;
 use crate::VERSION_SHORT;
-use crate::Value as _;
 use crate::schema::Arity;
-use crate::schema::AtomId;
-use crate::schema::COMPLETION_APPLET_METAVAR;
-use crate::schema::COMPLETION_SHELL_METAVAR;
-use crate::schema::CommandId;
 use crate::schema::CommandSpec;
 use crate::schema::DashDashMode;
 use crate::schema::FlagEnv;
@@ -24,8 +18,10 @@ use crate::schema::OptionSpec;
 use crate::schema::PositionalSpec;
 use crate::schema::ROOT_SCOPE_DEPTH;
 use crate::schema::RawMatches;
+use crate::schema::ResolvedScope;
 use crate::schema::Schema;
 use crate::schema::ScopeSpecs;
+use crate::schema::Scoped;
 
 #[derive(Clone, Copy)]
 enum EarlyRequest<'command> {
@@ -49,15 +45,129 @@ struct PositionalToken {
     after_dash_dash: bool,
 }
 
+struct ScopeStack<'command> {
+    root: ScopeFrame<'command>,
+    nested: Vec<ScopeFrame<'command>>,
+    skip_root_in_path: bool,
+}
+
+impl<'command> ScopeStack<'command> {
+    fn new(root: &'command CommandSpec) -> Self {
+        Self {
+            root: ScopeFrame {
+                command: root,
+                matches: RawMatches::default(),
+            },
+            nested: Vec::new(),
+            skip_root_in_path: false,
+        }
+    }
+
+    fn depth(&self) -> usize {
+        self.nested.len()
+    }
+
+    fn current(&self) -> &ScopeFrame<'command> {
+        self.nested.last().unwrap_or(&self.root)
+    }
+
+    fn current_mut(&mut self) -> &mut ScopeFrame<'command> {
+        self.nested.last_mut().unwrap_or(&mut self.root)
+    }
+
+    fn frame_mut(
+        &mut self,
+        depth: usize,
+    ) -> Option<&mut ScopeFrame<'command>> {
+        if depth == ROOT_SCOPE_DEPTH {
+            Some(&mut self.root)
+        } else {
+            self.nested.get_mut(depth - 1)
+        }
+    }
+
+    fn push(&mut self, command: &'command CommandSpec) {
+        self.nested.push(ScopeFrame {
+            command,
+            matches: RawMatches::default(),
+        });
+    }
+
+    fn ancestors(
+        &self,
+        depth: usize,
+    ) -> impl Iterator<Item = &'command CommandSpec> {
+        depth.checked_sub(1).into_iter().flat_map(
+            |nested_ancestor_count| {
+                std::iter::once(self.root.command).chain(
+                    self.nested
+                        .iter()
+                        .take(nested_ancestor_count)
+                        .map(|frame| frame.command),
+                )
+            },
+        )
+    }
+
+    fn iter_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut ScopeFrame<'command>> {
+        std::iter::once(&mut self.root).chain(self.nested.iter_mut())
+    }
+
+    fn current_scope(&self) -> ResolvedScope<'command> {
+        self.resolved_scope(self.depth())
+    }
+
+    fn resolved_scope(&self, depth: usize) -> ResolvedScope<'command> {
+        let frame = if depth == ROOT_SCOPE_DEPTH {
+            &self.root
+        } else {
+            self.nested.get(depth - 1).unwrap_or(&self.root)
+        };
+        let skip_root = self.skip_root_in_path && depth > ROOT_SCOPE_DEPTH;
+        let path = std::iter::once(&self.root)
+            .chain(self.nested.iter())
+            .take(depth + 1)
+            .skip(usize::from(skip_root))
+            .map(|scope_frame| scope_frame.command.name)
+            .collect();
+        let globals = ScopeSpecs::globals_from(self.ancestors(depth));
+        ResolvedScope {
+            path,
+            command: frame.command,
+            is_root: depth == ROOT_SCOPE_DEPTH,
+            globals,
+        }
+    }
+
+    fn into_matches_and_scope(
+        mut self,
+    ) -> (RawMatches, ResolvedScope<'command>) {
+        let scope = self.current_scope();
+        while let Some(frame) = self.nested.pop() {
+            let child_command_id = frame.command.command_id;
+            self.current_mut().matches.subcommand =
+                Some((child_command_id, Box::new(frame.matches)));
+        }
+        (self.root.matches, scope)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WalkOutcome<'command> {
+    Completed,
+    PendingOption(&'command OptionSpec),
+    UnknownCommand,
+}
+
 struct WalkState<'command> {
-    frames: Vec<ScopeFrame<'command>>,
-    skip_root_in_help_path: bool,
+    scopes: ScopeStack<'command>,
     positional_tokens: Vec<PositionalToken>,
     after_dash_dash: bool,
-    pending_option: Option<&'command OptionSpec>,
     early_request: Option<EarlyRequest<'command>>,
     errors: Vec<String>,
-    unknown_multicall: Option<OsString>,
+    outcome: WalkOutcome<'command>,
     last_scope_args_empty: bool,
     current_specs: ScopeSpecs<'command>,
 }
@@ -70,7 +180,7 @@ impl<'command> WalkState<'command> {
     }
 
     fn record_flag(&mut self, owner_depth: usize, spec: &FlagSpec) {
-        let Some(frame) = self.frames.get_mut(owner_depth) else {
+        let Some(frame) = self.scopes.frame_mut(owner_depth) else {
             return;
         };
         let count = frame.matches.flags.entry(spec.atom_id).or_insert(0);
@@ -89,7 +199,7 @@ impl<'command> WalkState<'command> {
         spec: &OptionSpec,
         raw_value: OsString,
     ) {
-        let Some(frame) = self.frames.get_mut(owner_depth) else {
+        let Some(frame) = self.scopes.frame_mut(owner_depth) else {
             return;
         };
         let values =
@@ -106,49 +216,23 @@ impl<'command> WalkState<'command> {
             env_var: None,
         });
     }
-
-    fn help_outcome(
-        &self,
-        depth: usize,
-    ) -> Result<ParseOutcome<'command>, Vec<String>> {
-        let Some(frame) = self.frames.get(depth) else {
-            return Err(vec!["internal scope error".to_owned()]);
-        };
-        let path = self
-            .frames
-            .iter()
-            .take(depth + 1)
-            .skip(usize::from(self.skip_root_in_help_path))
-            .map(|entry| entry.command.name)
-            .collect();
-        let globals = ScopeSpecs::globals_from(
-            self.frames.iter().take(depth).map(|entry| entry.command),
-        );
-        Ok(ParseOutcome::Help {
-            path,
-            command: frame.command,
-            is_root: depth == ROOT_SCOPE_DEPTH,
-            globals,
-        })
-    }
 }
 
 pub enum ParseOutcome<'command> {
-    Matched(RawMatches),
-    Help {
-        path: Vec<&'command str>,
-        command: &'command CommandSpec,
-        is_root: bool,
-        globals: ScopeSpecs<'command>,
+    Matched {
+        matches: RawMatches,
+        scope: ResolvedScope<'command>,
     },
+    Help(ResolvedScope<'command>),
     Version {
         name: &'command str,
         version: &'command str,
     },
-    Completion {
-        shell: Shell,
-        applet: Option<String>,
-    },
+}
+
+pub struct ParseFailure<'command> {
+    pub scope: Option<Box<ResolvedScope<'command>>>,
+    pub errors: Vec<String>,
 }
 
 pub enum CompletionTarget<'command> {
@@ -170,14 +254,26 @@ pub fn completion_target<'command>(
     preceding_words: &[OsString],
     cursor: &str,
 ) -> Option<CompletionTarget<'command>> {
-    let state = walk_tokens(root, completion_spec, argv0, preceding_words);
-    if state.unknown_multicall.is_some() {
-        return None;
+    let initial_applet =
+        match resolve_multicall(root, completion_spec, argv0) {
+            MulticallRoute::Root => None,
+            MulticallRoute::Applet(applet) => Some(applet),
+            MulticallRoute::Unknown(_) => return None,
+        };
+    let state = walk_tokens(
+        root,
+        completion_spec,
+        initial_applet,
+        preceding_words,
+    );
+    match state.outcome {
+        WalkOutcome::UnknownCommand => return None,
+        WalkOutcome::PendingOption(option) => {
+            return Some(CompletionTarget::OptionValue(option));
+        }
+        WalkOutcome::Completed => {}
     }
-    if let Some(option) = state.pending_option {
-        return Some(CompletionTarget::OptionValue(option));
-    }
-    let current_frame = state.frames.last()?;
+    let current_frame = state.scopes.current();
     if !state.after_dash_dash && cursor.starts_with('-') {
         return Some(CompletionTarget::FlagOrOption {
             command: current_frame.command,
@@ -263,24 +359,20 @@ impl<'command, 'args> ScopeCursor<'command, 'args> {
                 self.walk_short(token, short_body, state);
                 continue;
             }
-            if state.positional_tokens.is_empty()
-                && has_subcommands
-                && let Some(word) = token.to_str()
-            {
-                if let Some(subcommand) = self.specs.find_command(word) {
+            if state.positional_tokens.is_empty() && has_subcommands {
+                if let Some(word) = token.to_str()
+                    && let Some(subcommand) = self.specs.find_command(word)
+                {
                     let tail = self.args.get(self.index..).unwrap_or(&[]);
                     return Some((subcommand, tail));
                 }
                 if !has_positionals {
-                    match suggest_command(word, &self.specs) {
-                        Some(name) => state.errors.push(format!(
-                            "unknown command `{word}`; did you mean `{name}`?"
-                        )),
-                        None => state
-                            .errors
-                            .push(format!("unknown command `{word}`")),
-                    }
-                    continue;
+                    state.errors.push(unknown_command_message_for(
+                        &token.to_string_lossy(),
+                        &self.specs.commands,
+                    ));
+                    state.outcome = WalkOutcome::UnknownCommand;
+                    break;
                 }
             }
 
@@ -327,41 +419,26 @@ impl<'command, 'args> ScopeCursor<'command, 'args> {
 
         if let Some(option_entry) = self.specs.find_option_long(long_name)
         {
-            let value = match equals_value {
-                Some(value_bytes) => {
-                    Some(OsStr::from_bytes(value_bytes).to_os_string())
-                }
-                None if option_entry.spec.require_equals => {
-                    state.errors.push(format!(
-                        "option `--{long_name}` requires `={}`",
-                        option_entry.spec.value.metavar
-                    ));
-                    None
-                }
-                None => self.take_next_value(
-                    &format!("--{long_name}"),
-                    option_entry.spec,
-                    state,
-                ),
-            };
-            if let Some(raw_value) = value {
-                state.record_option_value(
-                    option_entry.owner_depth,
-                    option_entry.spec,
-                    raw_value,
-                );
-            }
+            let inline_value = equals_value
+                .map(|bytes| OsStr::from_bytes(bytes).to_os_string());
+            self.consume_option(
+                &format!("--{long_name}"),
+                inline_value,
+                option_entry,
+                state,
+            );
             return;
         }
 
         if let Some(flag_entry) = self.specs.find_flag_long(long_name) {
-            if equals_value.is_some() {
-                state.errors.push(format!(
-                    "flag `--{long_name}` does not take a value"
-                ));
-                return;
-            }
-            state.record_flag(flag_entry.owner_depth, flag_entry.spec);
+            let unexpected_value = equals_value
+                .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+            Self::consume_flag(
+                &format!("--{long_name}"),
+                unexpected_value.as_deref(),
+                flag_entry,
+                state,
+            );
             return;
         }
 
@@ -402,66 +479,51 @@ impl<'command, 'args> ScopeCursor<'command, 'args> {
             byte_offset += short_char.len_utf8();
             let tail = cluster.get(byte_offset..).unwrap_or("");
 
-            if short_char == HELP_SHORT
-                && !self.help_short_taken
-                && tail.is_empty()
-            {
+            if self.is_builtin_help_short(short_char) && tail.is_empty() {
                 state.record_early_request(EarlyRequest::Help {
                     depth: self.depth,
                 });
                 continue;
             }
-            if short_char == VERSION_SHORT
-                && let Some(version) = self.command.version
-                && !self.version_short_taken
-                && tail.is_empty()
+            if self.is_builtin_version_short(short_char) && tail.is_empty()
             {
-                state.record_early_request(EarlyRequest::Version {
-                    name: self.command.name,
-                    version,
-                });
+                if let Some(version) = self.command.version {
+                    state.record_early_request(EarlyRequest::Version {
+                        name: self.command.name,
+                        version,
+                    });
+                }
                 continue;
             }
 
             if let Some(option_entry) =
                 self.specs.find_option_short(short_char)
             {
-                let value = if !tail.is_empty() {
-                    let stripped = tail.strip_prefix('=').unwrap_or(tail);
-                    Some(OsString::from(stripped))
-                } else if option_entry.spec.require_equals {
-                    state.errors.push(format!(
-                        "option `-{short_char}` requires `={}`",
-                        option_entry.spec.value.metavar
-                    ));
-                    None
-                } else {
-                    self.take_next_value(
-                        &format!("-{short_char}"),
-                        option_entry.spec,
-                        state,
-                    )
-                };
-                if let Some(raw_value) = value {
-                    state.record_option_value(
-                        option_entry.owner_depth,
-                        option_entry.spec,
-                        raw_value,
-                    );
-                }
+                let inline_value = (!tail.is_empty()).then(|| {
+                    OsString::from(tail.strip_prefix('=').unwrap_or(tail))
+                });
+                self.consume_option(
+                    &format!("-{short_char}"),
+                    inline_value,
+                    option_entry,
+                    state,
+                );
                 break;
             }
 
             if let Some(flag_entry) =
                 self.specs.find_flag_short(short_char)
             {
-                if let Some(rest) = tail.strip_prefix('=') {
-                    state.errors.push(format!(
-                        "flag `-{short_char}` does not take a value (`{rest}`)"
-                    ));
+                let unexpected_value = tail.strip_prefix('=');
+                Self::consume_flag(
+                    &format!("-{short_char}"),
+                    unexpected_value,
+                    flag_entry,
+                    state,
+                );
+                if unexpected_value.is_some() {
                     break;
                 }
-                state.record_flag(flag_entry.owner_depth, flag_entry.spec);
                 continue;
             }
 
@@ -470,123 +532,200 @@ impl<'command, 'args> ScopeCursor<'command, 'args> {
         }
     }
 
+    fn consume_option(
+        &mut self,
+        option_label: &str,
+        inline_value: Option<OsString>,
+        option_entry: Scoped<'command, OptionSpec>,
+        state: &mut WalkState<'command>,
+    ) {
+        let value = match inline_value {
+            Some(raw_value) => Some(raw_value),
+            None if option_entry.spec.require_equals => {
+                state.errors.push(format!(
+                    "option `{option_label}` requires `={}`",
+                    option_entry.spec.value.metavar
+                ));
+                None
+            }
+            None => self.take_next_value(
+                option_label,
+                option_entry.spec,
+                state,
+            ),
+        };
+        if let Some(raw_value) = value {
+            state.record_option_value(
+                option_entry.owner_depth,
+                option_entry.spec,
+                raw_value,
+            );
+        }
+    }
+
+    fn consume_flag(
+        flag_label: &str,
+        unexpected_value: Option<&str>,
+        flag_entry: Scoped<'command, FlagSpec>,
+        state: &mut WalkState<'command>,
+    ) {
+        if let Some(value) = unexpected_value {
+            let message = if value.is_empty() {
+                format!("flag `{flag_label}` does not take a value")
+            } else {
+                format!(
+                    "flag `{flag_label}` does not take a value (got `{value}`)"
+                )
+            };
+            state.errors.push(message);
+            return;
+        }
+        state.record_flag(flag_entry.owner_depth, flag_entry.spec);
+    }
+
+    fn is_builtin_help_short(&self, short_char: char) -> bool {
+        !self.help_short_taken && short_char == HELP_SHORT
+    }
+
+    fn is_builtin_version_short(&self, short_char: char) -> bool {
+        self.command.version.is_some()
+            && !self.version_short_taken
+            && short_char == VERSION_SHORT
+    }
+
+    fn is_flag_like_token(&self, token: &OsStr) -> bool {
+        let bytes = token.as_bytes();
+        if bytes.starts_with(b"--") {
+            return true;
+        }
+        let Some(short_body) = bytes.strip_prefix(b"-") else {
+            return false;
+        };
+        let Some(&first_byte) = short_body.first() else {
+            return false;
+        };
+        let short_char = char::from(first_byte);
+        self.is_builtin_help_short(short_char)
+            || self.is_builtin_version_short(short_char)
+            || self.specs.has_short(short_char)
+    }
+
     fn take_next_value(
         &mut self,
         option_label: &str,
         option_spec: &'command OptionSpec,
         state: &mut WalkState<'command>,
     ) -> Option<OsString> {
+        let metavar = option_spec.value.metavar;
         let Some(next_token) = self.args.get(self.index) else {
-            state.pending_option = Some(option_spec);
-            state
-                .errors
-                .push(format!("option `{option_label}` requires a value"));
+            state.outcome = WalkOutcome::PendingOption(option_spec);
+            state.errors.push(missing_option_value_error(
+                option_label,
+                metavar,
+                None,
+            ));
             return None;
         };
         if next_token == "--" {
-            state
-                .errors
-                .push(format!("option `{option_label}` requires a value"));
-            return None;
-        }
-        if next_token.as_bytes().starts_with(b"--") {
-            state.errors.push(format!(
-                "option `{option_label}` requires a value, got `{}`",
-                next_token.to_string_lossy()
+            state.errors.push(missing_option_value_error(
+                option_label,
+                metavar,
+                None,
             ));
             return None;
         }
-        if let Some(short_body) = next_token.as_bytes().strip_prefix(b"-")
-            && let Some(&first_byte) = short_body.first()
-            && !is_unrecognized_negative_number(short_body, &self.specs)
-        {
-            let short_char = char::from(first_byte);
-            let is_known = (!self.help_short_taken
-                && short_char == HELP_SHORT)
-                || (self.command.version.is_some()
-                    && !self.version_short_taken
-                    && short_char == VERSION_SHORT)
-                || self.specs.has_short(short_char);
-            if is_known {
-                state.errors.push(format!(
-                    "option `{option_label}` requires a value, got `{}`",
-                    next_token.to_string_lossy()
-                ));
-                return None;
-            }
+        if self.is_flag_like_token(next_token) {
+            state.errors.push(missing_option_value_error(
+                option_label,
+                metavar,
+                Some(next_token),
+            ));
+            return None;
         }
         self.index += 1;
         Some(next_token.clone())
     }
 }
 
+fn missing_option_value_error(
+    option_label: &str,
+    metavar: &str,
+    unexpected: Option<&OsStr>,
+) -> String {
+    unexpected.map_or_else(
+        || format!("option `{option_label}` requires a value `<{metavar}>`"),
+        |token| {
+            format!(
+                "option `{option_label}` requires a value `<{metavar}>`, got `{}`",
+                token.to_string_lossy()
+            )
+        },
+    )
+}
+
+enum MulticallRoute<'command, 'argv> {
+    Root,
+    Applet(&'command CommandSpec),
+    Unknown(&'argv OsStr),
+}
+
+fn resolve_multicall<'command, 'argv>(
+    root: &'command CommandSpec,
+    completion_spec: Option<&'command CommandSpec>,
+    argv0: &'argv OsStr,
+) -> MulticallRoute<'command, 'argv> {
+    if !root.multicall {
+        return MulticallRoute::Root;
+    }
+    let Some(invoked_name) = Path::new(argv0).file_name() else {
+        return MulticallRoute::Root;
+    };
+    if invoked_name == OsStr::new(root.name) {
+        return MulticallRoute::Root;
+    }
+    let matched = invoked_name.to_str().and_then(|name| {
+        root.root_commands(completion_spec)
+            .into_iter()
+            .find(|command| command.name == name)
+    });
+    matched.map_or(
+        MulticallRoute::Unknown(invoked_name),
+        MulticallRoute::Applet,
+    )
+}
+
 fn walk_tokens<'command>(
     root: &'command CommandSpec,
     completion_spec: Option<&'command CommandSpec>,
-    argv0: &OsStr,
+    initial_applet: Option<&'command CommandSpec>,
     args: &[OsString],
 ) -> WalkState<'command> {
     let mut state = WalkState {
-        frames: vec![ScopeFrame {
-            command: root,
-            matches: RawMatches::default(),
-        }],
-        skip_root_in_help_path: false,
+        scopes: ScopeStack::new(root),
         positional_tokens: Vec::new(),
         after_dash_dash: false,
-        pending_option: None,
         early_request: None,
         errors: Vec::new(),
-        unknown_multicall: None,
+        outcome: WalkOutcome::Completed,
         last_scope_args_empty: false,
         current_specs: ScopeSpecs::default(),
     };
 
-    if root.multicall
-        && let Some(invoked_name) = Path::new(argv0).file_name()
-        && invoked_name != OsStr::new(root.name)
-    {
-        let matched = invoked_name.to_str().and_then(|name| {
-            if let Some(completion) = completion_spec
-                && completion.name == name
-            {
-                return Some(completion);
-            }
-            root.schema
-                .top_commands()
-                .into_iter()
-                .find(|command| command.name == name)
-        });
-        let Some(subcommand) = matched else {
-            state.unknown_multicall = Some(invoked_name.to_os_string());
-            return state;
-        };
-        state.frames.push(ScopeFrame {
-            command: subcommand,
-            matches: RawMatches::default(),
-        });
-        state.skip_root_in_help_path = true;
+    if let Some(applet) = initial_applet {
+        state.scopes.push(applet);
+        state.scopes.skip_root_in_path = true;
     }
 
     let mut remaining_args = args;
 
     loop {
-        let current_depth = state.frames.len() - 1;
-        let Some(current_command) =
-            state.frames.get(current_depth).map(|frame| frame.command)
-        else {
-            state.errors.push("internal scope error".to_owned());
-            return state;
-        };
+        let current_depth = state.scopes.depth();
+        let current_command = state.scopes.current().command;
 
         let specs = ScopeSpecs::for_scope(
             current_command,
             current_depth,
-            state
-                .frames
-                .iter()
-                .take(current_depth)
-                .map(|frame| frame.command),
+            state.scopes.ancestors(current_depth),
             completion_spec,
         );
         let mut cursor = ScopeCursor::new(
@@ -596,10 +735,7 @@ fn walk_tokens<'command>(
             specs,
         );
         if let Some((subcommand, tail)) = cursor.walk(&mut state) {
-            state.frames.push(ScopeFrame {
-                command: subcommand,
-                matches: RawMatches::default(),
-            });
+            state.scopes.push(subcommand);
             remaining_args = tail;
             continue;
         }
@@ -617,109 +753,69 @@ pub fn parse_raw<'command>(
     completion_spec: Option<&'command CommandSpec>,
     argv0: &OsStr,
     args: &[OsString],
-) -> Result<ParseOutcome<'command>, Vec<String>> {
-    let mut state = walk_tokens(root, completion_spec, argv0, args);
-
-    if let Some(unknown) = state.unknown_multicall {
-        return Err(vec![format!(
-            "unknown command `{}`",
-            unknown.to_string_lossy()
-        )]);
-    }
-
-    if let Some(request) = state.early_request {
-        return match request {
-            EarlyRequest::Help { depth } => state.help_outcome(depth),
-            EarlyRequest::Version { name, version } => {
-                Ok(ParseOutcome::Version { name, version })
+) -> Result<ParseOutcome<'command>, ParseFailure<'command>> {
+    let initial_applet =
+        match resolve_multicall(root, completion_spec, argv0) {
+            MulticallRoute::Root => None,
+            MulticallRoute::Applet(applet) => Some(applet),
+            MulticallRoute::Unknown(invoked_name) => {
+                let commands = root.root_commands(completion_spec);
+                return Err(ParseFailure {
+                    scope: None,
+                    errors: vec![unknown_command_message_for(
+                        &invoked_name.to_string_lossy(),
+                        &commands,
+                    )],
+                });
             }
         };
+
+    let mut state =
+        walk_tokens(root, completion_spec, initial_applet, args);
+
+    if let Some(request) = state.early_request {
+        return Ok(match request {
+            EarlyRequest::Help { depth } => {
+                ParseOutcome::Help(state.scopes.resolved_scope(depth))
+            }
+            EarlyRequest::Version { name, version } => {
+                ParseOutcome::Version { name, version }
+            }
+        });
     }
 
-    let Some(last_depth) = state.frames.len().checked_sub(1) else {
-        return Err(vec!["internal scope stack empty".to_owned()]);
-    };
     if state.last_scope_args_empty
-        && let Some(last_frame) = state.frames.get(last_depth)
-        && last_frame.command.help_if_empty
+        && state.scopes.current().command.help_if_empty
     {
-        return state.help_outcome(last_depth);
+        return Ok(ParseOutcome::Help(state.scopes.current_scope()));
     }
 
-    if let Some(last_frame) = state.frames.get_mut(last_depth) {
-        assign_positionals(
-            &last_frame.command.schema,
-            &state.positional_tokens,
-            &mut last_frame.matches,
-            &mut state.errors,
-        );
-    }
+    let last_frame = state.scopes.current_mut();
+    assign_positionals(
+        &last_frame.command.schema,
+        &state.positional_tokens,
+        &mut last_frame.matches,
+        &mut state.errors,
+    );
 
+    if state.errors.is_empty() {
+        for frame in state.scopes.iter_mut() {
+            resolve_env(
+                &frame.command.schema,
+                &mut frame.matches,
+                &mut state.errors,
+            );
+        }
+    }
     if !state.errors.is_empty() {
-        return Err(state.errors);
+        return Err(ParseFailure {
+            scope: Some(Box::new(state.scopes.current_scope())),
+            errors: state.errors,
+        });
     }
 
-    let mut env_errors = Vec::new();
-    for frame in &mut state.frames {
-        resolve_env(
-            &frame.command.schema,
-            &mut frame.matches,
-            &mut env_errors,
-        );
-    }
-    if !env_errors.is_empty() {
-        return Err(env_errors);
-    }
-
-    if let Some(last_frame) = state.frames.last()
-        && last_frame.command.command_id == CommandId::COMPLETION
-    {
-        return extract_builtin_completion(&last_frame.matches);
-    }
-
-    while let Some(frame) = state.frames.pop() {
-        if let Some(parent) = state.frames.last_mut() {
-            let child_command_id = frame.command.command_id;
-            parent.matches.subcommand =
-                Some((child_command_id, Box::new(frame.matches)));
-        } else {
-            return Ok(ParseOutcome::Matched(frame.matches));
-        }
-    }
-
-    Err(vec!["internal scope stack empty".to_owned()])
-}
-
-fn extract_builtin_completion<'command>(
-    matches: &RawMatches,
-) -> Result<ParseOutcome<'command>, Vec<String>> {
-    let Some(shell_match) =
-        matches.values_of(AtomId::COMPLETION_SHELL).last()
-    else {
-        return Err(vec![format!(
-            "missing required argument `<{COMPLETION_SHELL_METAVAR}>`"
-        )]);
-    };
-    let shell = Shell::parse(&shell_match.raw).map_err(|reason| {
-            vec![format!(
-                "invalid value `{}` for <{COMPLETION_SHELL_METAVAR}>: {reason}",
-                shell_match.raw.to_string_lossy()
-            )]
-        })?;
-    let applet = match matches.values_of(AtomId::COMPLETION_APPLET).last()
-    {
-        Some(applet_match) => {
-            let Some(text) = applet_match.raw.to_str() else {
-                return Err(vec![format!(
-                    "invalid value `{}` for <{COMPLETION_APPLET_METAVAR}>: invalid UTF-8",
-                    applet_match.raw.to_string_lossy()
-                )]);
-            };
-            Some(text.to_owned())
-        }
-        None => None,
-    };
-    Ok(ParseOutcome::Completion { shell, applet })
+    let (matches, scope) = state.scopes.into_matches_and_scope();
+    Ok(ParseOutcome::Matched { matches, scope })
 }
 
 fn split_at_equals(bytes: &[u8]) -> (&[u8], Option<&[u8]>) {
@@ -1106,9 +1202,9 @@ fn resolve_env(
                                 matches.flags.insert(spec.atom_id, 1);
                             }
                             Ok(false) => {}
-                            Err(message) => {
-                                errors.push(format!(
-                                    "invalid value for environment variable `{env_var}`: {message}"
+                            Err(reason) => {
+                                errors.push(format_invalid_env(
+                                    env_var, &raw_value, reason,
                                 ));
                             }
                         }
@@ -1133,17 +1229,26 @@ fn resolve_env(
     }
 }
 
-fn parse_env_bool(raw_value: &OsStr) -> Result<bool, String> {
+pub fn format_invalid_env(
+    env_var: &str,
+    raw_value: &OsStr,
+    reason: &str,
+) -> String {
+    format!(
+        "invalid value `{}` for environment variable `{env_var}`: {reason}",
+        raw_value.to_string_lossy()
+    )
+}
+
+fn parse_env_bool(raw_value: &OsStr) -> Result<bool, &'static str> {
     let Some(text) = raw_value.to_str() else {
-        return Err("invalid UTF-8".to_owned());
+        return Err("invalid UTF-8");
     };
     let normalized = text.trim().to_ascii_lowercase();
     match normalized.as_str() {
         "1" | "true" | "yes" => Ok(true),
         "0" | "false" | "no" | "" => Ok(false),
-        _ => Err(format!(
-            "expected boolean (`1`/`true`/`yes` or `0`/`false`/`no`/empty), got `{text}`"
-        )),
+        _ => Err("expected `1`/`true`/`yes` or `0`/`false`/`no`/empty"),
     }
 }
 
@@ -1151,28 +1256,33 @@ fn suggest_long(
     input: &str,
     scope_specs: &ScopeSpecs<'_>,
 ) -> Option<&'static str> {
-    let candidates = scope_specs
-        .flags
-        .iter()
-        .filter(|entry| !entry.spec.hidden)
-        .filter_map(|entry| entry.spec.name.long_name())
-        .chain(
-            scope_specs
-                .options
-                .iter()
-                .filter(|entry| !entry.spec.value.hidden)
-                .filter_map(|entry| entry.spec.name.long_name()),
-        );
-    best_fuzzy_match(input, candidates)
+    best_fuzzy_match(input, scope_specs.visible_long_names())
 }
 
-fn suggest_command(
+pub fn unknown_command_message(
     input: &str,
-    scope_specs: &ScopeSpecs<'_>,
-) -> Option<&'static str> {
-    let candidates =
-        scope_specs.commands.iter().map(|command| command.name);
-    best_fuzzy_match(input, candidates)
+    candidates: impl IntoIterator<Item = &'static str>,
+) -> String {
+    best_fuzzy_match(input, candidates.into_iter()).map_or_else(
+        || format!("unknown command `{input}`"),
+        |suggestion| {
+            format!(
+                "unknown command `{input}`; did you mean `{suggestion}`?"
+            )
+        },
+    )
+}
+
+fn unknown_command_message_for(
+    input: &str,
+    commands: &[&CommandSpec],
+) -> String {
+    unknown_command_message(
+        input,
+        commands
+            .iter()
+            .flat_map(|command| command.name_and_aliases()),
+    )
 }
 
 fn best_fuzzy_match(

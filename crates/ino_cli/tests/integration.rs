@@ -290,14 +290,29 @@ fn multicall_grouped_subcommands_globals_and_completions() {
         qr_help.message()
     );
 
+    let qr_missing_error = root.parse_args(["qr"]).unwrap_err();
+    assert!(qr_missing_error.is_stderr());
+    assert_eq!(
+        qr_missing_error.message(),
+        indoc::indoc! {"
+            Error: expected one of `--clipboard`, `--stdin`
+
+            Usage: tool qr (-c | -s)
+            Try `tool qr --help` for more information.
+        "}
+    );
+
     let unknown_argv0 = root
         .parse_args_with_argv0::<[&str; 0], _>("/tmp/hop", [])
         .unwrap_err();
     assert!(unknown_argv0.is_stderr());
-    assert!(
-        unknown_argv0.message().contains("`hop`"),
-        "{}",
-        unknown_argv0.message()
+    assert_eq!(
+        unknown_argv0.message(),
+        indoc::indoc! {"
+            Error: unknown command `hop`
+
+            Try `tool --help` for more information.
+        "}
     );
 
     // Built-in completion subcommand emits a shell script.
@@ -615,5 +630,31 @@ fn help_formatting_aliases_overrides_version_value_and_optional_summary() {
             .any(|line| line == "Usage: optional-group [OPTIONS]"),
         "{}",
         optional_help.message()
+    );
+}
+
+#[test]
+fn unknown_subcommand_stops_cascading_errors_and_completions() {
+    let avif_command =
+        Command::new("avif").parser(cli::flag('q')).map(|_| ());
+    let root = Command::new("i")
+        .completion_command()
+        .parser(Subcommands::new().command(avif_command));
+
+    let error = root.parse_args(["aviff", "-q", "page.png"]).unwrap_err();
+    assert!(error.is_stderr());
+    assert_eq!(
+        error.message(),
+        indoc::indoc! {"
+            Error: unknown command `aviff`; did you mean `avif`?
+
+            Usage: i <COMMAND> [ARGS]...
+            Try `i --help` for more information.
+        "}
+    );
+
+    assert_eq!(
+        root.complete("i", ["aviff", ""]),
+        Vec::<cli::Candidate>::new()
     );
 }

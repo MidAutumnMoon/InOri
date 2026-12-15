@@ -4,9 +4,11 @@ use std::fmt;
 
 use indoc::formatdoc;
 
+use crate::COMPLETION_ABOUT;
 use crate::COMPLETION_COMMAND;
 use crate::COMPLETION_ENV_VAR;
 use crate::Candidate;
+use crate::Command;
 use crate::HELP_DESCRIPTION;
 use crate::HELP_FLAG;
 use crate::OptionName;
@@ -15,22 +17,89 @@ use crate::VERSION_DESCRIPTION;
 use crate::VERSION_FLAG;
 use crate::engine;
 use crate::engine::CompletionTarget;
-use crate::schema::AtomId;
 use crate::schema::CommandSpec;
 use crate::schema::ScopeSpecs;
 use crate::schema::ValueSpec;
 
-pub fn root_script(root: &CommandSpec, shell: Shell) -> String {
+pub fn builtin_completion_command(
+    root: &CommandSpec,
+) -> Option<Command<String>> {
+    if !root.has_completion {
+        return None;
+    }
+    let root_names = root_script_names(root);
+    let shell_argument =
+        crate::positional::<Shell>("SHELL").help("Target shell");
+    let top_commands = root.schema.top_commands();
+    if top_commands.is_empty() {
+        return Some(
+            Command::new(COMPLETION_COMMAND)
+                .about(COMPLETION_ABOUT)
+                .parser(
+                    shell_argument.map(move |shell| {
+                        format_script(&root_names, shell)
+                    }),
+                ),
+        );
+    }
+
+    let target_names = completion_target_names(root);
+    let command_candidates: Vec<Candidate> =
+        top_commands.into_iter().map(command_candidate).collect();
+    let command_argument = crate::positional::<String>("COMMAND")
+        .optional()
+        .help("Subcommand name (omit for all)")
+        .complete(move |prefix| {
+            command_candidates
+                .iter()
+                .filter(|candidate| candidate.value.starts_with(prefix))
+                .cloned()
+                .collect()
+        });
+
+    Some(
+        Command::new(COMPLETION_COMMAND)
+            .about(COMPLETION_ABOUT)
+            .parser(crate::zip(shell_argument, command_argument).try_map(
+                move |(shell, target_command)| match target_command {
+                    None => Ok(format_script(&root_names, shell)),
+                    Some(name)
+                        if target_names.contains(&name.as_str()) =>
+                    {
+                        Ok(format_script(&[name.as_str()], shell))
+                    }
+                    Some(name) => Err(engine::unknown_command_message(
+                        &name,
+                        target_names.iter().copied(),
+                    )),
+                },
+            )),
+    )
+}
+
+fn completion_target_names(root: &CommandSpec) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = root
+        .schema
+        .top_commands()
+        .into_iter()
+        .map(|command| command.name)
+        .collect();
+    if root.has_completion {
+        names.push(COMPLETION_COMMAND);
+    }
+    names
+}
+
+fn root_script_names(root: &CommandSpec) -> Vec<&'static str> {
     let mut names = vec![root.name];
     if root.multicall {
-        for command in root.schema.top_commands() {
-            names.push(command.name);
-        }
-        if root.has_completion {
-            names.push(COMPLETION_COMMAND);
-        }
+        names.extend(completion_target_names(root));
     }
-    format_script(&names, shell)
+    names
+}
+
+pub fn root_script(root: &CommandSpec, shell: Shell) -> String {
+    format_script(&root_script_names(root), shell)
 }
 
 pub fn subcommand_script(
@@ -38,12 +107,8 @@ pub fn subcommand_script(
     subcommand: &str,
     shell: Shell,
 ) -> Option<String> {
-    let found = root
-        .schema
-        .top_commands()
-        .into_iter()
-        .any(|command| command.name == subcommand);
-    (found || (root.has_completion && subcommand == COMPLETION_COMMAND))
+    completion_target_names(root)
+        .contains(&subcommand)
         .then(|| format_script(&[subcommand], shell))
 }
 
@@ -198,11 +263,11 @@ pub fn collect_candidates(
         None => (&[][..], OsStr::new("")),
     };
     let cursor = raw_cursor.to_str().unwrap_or("");
-    let completion_spec = root.builtin_completion_spec();
+    let completion_command = builtin_completion_command(root);
 
     match engine::completion_target(
         root,
-        completion_spec.as_ref(),
+        completion_command.as_ref().map(Command::spec),
         argv0,
         preceding_words,
         cursor,
@@ -224,20 +289,8 @@ pub fn collect_candidates(
                 .map(command_candidate)
                 .collect();
             if let Some(positional) = positional {
-                if positional.value.atom_id == AtomId::COMPLETION_APPLET {
-                    candidates.extend(
-                        root.schema
-                            .top_commands()
-                            .into_iter()
-                            .filter(|command| {
-                                command.name.starts_with(cursor)
-                            })
-                            .map(command_candidate),
-                    );
-                } else {
-                    candidates
-                        .extend(complete_value(&positional.value, cursor));
-                }
+                candidates
+                    .extend(complete_value(&positional.value, cursor));
             }
             candidates
         }

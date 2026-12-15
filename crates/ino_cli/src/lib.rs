@@ -31,13 +31,10 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use ino_color::AnsiSgr as _;
 use ino_color::HasColors as _;
-use ino_color::fg;
-use ino_color::style;
 
 use crate::engine::ParseOutcome;
-use crate::help::RenderedHelp;
+use crate::help::RenderedText;
 use crate::schema::Arity;
 use crate::schema::AtomId;
 use crate::schema::CommandGroupSpec;
@@ -52,12 +49,14 @@ use crate::schema::MatchedValue;
 use crate::schema::OptionSpec;
 use crate::schema::PositionalSpec;
 use crate::schema::RawMatches;
+use crate::schema::ResolvedScope;
 use crate::schema::Schema;
 use crate::schema::SubcommandsSpec;
 use crate::schema::ValueSpec;
 
 /// Typed value parsed from an option, positional argument, or environment variable.
 pub trait Value: Sized + 'static {
+    /// Parse a raw token; return an error describing what was expected without repeating the rejected value.
     fn parse(raw: &OsStr) -> Result<Self, String>;
 
     fn default_text(&self) -> Option<String> {
@@ -74,6 +73,17 @@ pub trait Choice: Copy + Eq + 'static {
     const VARIANTS: &'static [(&'static str, Self)];
 }
 
+fn expected_choice_variants<T>() -> String
+where
+    T: Choice,
+{
+    let labels: Vec<String> = T::VARIANTS
+        .iter()
+        .map(|&(label, _)| format!("`{label}`"))
+        .collect();
+    format!("expected one of {}", labels.join(", "))
+}
+
 impl<T> Value for T
 where
     T: Choice,
@@ -82,19 +92,10 @@ where
         let Some(text) = raw.to_str() else {
             return Err("invalid UTF-8".to_owned());
         };
-        if let Some(&(_, value)) =
-            Self::VARIANTS.iter().find(|&&(label, _)| label == text)
-        {
-            return Ok(value);
-        }
-        let expected: Vec<String> = Self::VARIANTS
+        Self::VARIANTS
             .iter()
-            .map(|&(label, _)| format!("`{label}`"))
-            .collect();
-        Err(format!(
-            "expected one of {}, got `{text}`",
-            expected.join(", ")
-        ))
+            .find_map(|&(label, value)| (label == text).then_some(value))
+            .ok_or_else(expected_choice_variants::<Self>)
     }
 
     fn default_text(&self) -> Option<String> {
@@ -726,9 +727,53 @@ where
     }
 }
 
+#[derive(Clone, Copy)]
+enum ValueTarget {
+    Option(OptionName),
+    Argument(&'static str),
+}
+
+impl ValueTarget {
+    fn missing_message(self) -> String {
+        match self {
+            Self::Option(name) => format!(
+                "missing required option `{}`",
+                name.display_long_or_short()
+            ),
+            Self::Argument(metavar) => {
+                format!("missing required argument `<{metavar}>`")
+            }
+        }
+    }
+
+    fn invalid_message(
+        self,
+        matched_value: &MatchedValue,
+        reason: &str,
+    ) -> String {
+        if let Some(env_var) = matched_value.env_var {
+            return engine::format_invalid_env(
+                env_var,
+                &matched_value.raw,
+                reason,
+            );
+        }
+        let target = match self {
+            Self::Option(name) => {
+                format!("`{}`", name.display_long_or_short())
+            }
+            Self::Argument(metavar) => format!("`<{metavar}>`"),
+        };
+        format!(
+            "invalid value `{}` for {target}: {reason}",
+            matched_value.raw.to_string_lossy()
+        )
+    }
+}
+
 fn decode_last_value<T>(
     atom_id: AtomId,
-    label: &str,
+    target: ValueTarget,
     matches: &RawMatches,
 ) -> Result<Option<T>, DecodeErrors>
 where
@@ -737,12 +782,12 @@ where
     let Some(matched_value) = matches.values_of(atom_id).last() else {
         return Ok(None);
     };
-    parse_matched_value(matched_value, label).map(Some)
+    parse_matched_value(matched_value, target).map(Some)
 }
 
 fn decode_many_values<T>(
     atom_id: AtomId,
-    label: &str,
+    target: ValueTarget,
     matches: &RawMatches,
 ) -> Result<Vec<T>, DecodeErrors>
 where
@@ -751,7 +796,7 @@ where
     let mut values = Vec::new();
     let mut errors = Vec::new();
     for matched_value in matches.values_of(atom_id) {
-        match parse_matched_value(matched_value, label) {
+        match parse_matched_value(matched_value, target) {
             Ok(value) => values.push(value),
             Err(error) => errors.extend(error.into_messages()),
         }
@@ -765,88 +810,94 @@ where
 
 fn parse_matched_value<T>(
     matched_value: &MatchedValue,
-    label: &str,
+    target: ValueTarget,
 ) -> Result<T, DecodeErrors>
 where
     T: Value,
 {
     T::parse(&matched_value.raw).map_err(|reason| {
-        let source = matched_value.env_var.map_or_else(
-            || label.to_owned(),
-            |env_var| format!("environment variable `{env_var}`"),
-        );
-        let raw_text = matched_value.raw.to_string_lossy();
-        DecodeErrors::single(format!(
-            "invalid value `{raw_text}` for {source}: {reason}"
-        ))
+        DecodeErrors::single(
+            target.invalid_message(matched_value, &reason),
+        )
+    })
+}
+
+fn decode_required<T>(
+    atom_id: AtomId,
+    target: ValueTarget,
+) -> DecodeFunction<T>
+where
+    T: Value,
+{
+    Box::new(move |matches| {
+        decode_last_value(atom_id, target, matches)?
+            .ok_or_else(|| DecodeErrors::single(target.missing_message()))
     })
 }
 
 fn decode_default<T>(
     atom_id: AtomId,
-    label: String,
+    target: ValueTarget,
     value: T,
 ) -> DecodeFunction<T>
 where
     T: Value + Clone,
 {
-    Box::new(move |matches| {
-        Ok(decode_last_value(atom_id, &label, matches)?
-            .unwrap_or_else(|| value.clone()))
-    })
+    decode_default_with(atom_id, target, move || value.clone())
 }
 
 fn decode_default_with<T>(
     atom_id: AtomId,
-    label: String,
+    target: ValueTarget,
     fallback: impl Fn() -> T + 'static,
 ) -> DecodeFunction<T>
 where
     T: Value,
 {
     Box::new(move |matches| {
-        Ok(decode_last_value(atom_id, &label, matches)?
+        Ok(decode_last_value(atom_id, target, matches)?
             .unwrap_or_else(&fallback))
     })
 }
 
 fn decode_optional<T>(
     atom_id: AtomId,
-    label: String,
+    target: ValueTarget,
 ) -> DecodeFunction<Option<T>>
 where
     T: Value,
 {
-    Box::new(move |matches| decode_last_value(atom_id, &label, matches))
+    Box::new(move |matches| decode_last_value(atom_id, target, matches))
 }
 
-fn decode_many<T>(atom_id: AtomId, label: String) -> DecodeFunction<Vec<T>>
+fn decode_many<T>(
+    atom_id: AtomId,
+    target: ValueTarget,
+) -> DecodeFunction<Vec<T>>
 where
     T: Value,
 {
-    Box::new(move |matches| decode_many_values(atom_id, &label, matches))
+    Box::new(move |matches| decode_many_values(atom_id, target, matches))
 }
 
 fn decode_one_or_more<T>(
     atom_id: AtomId,
-    label: String,
+    target: ValueTarget,
 ) -> DecodeFunction<Vec<T>>
 where
     T: Value,
 {
     Box::new(move |matches| {
         if matches.values_of(atom_id).is_empty() {
-            return Err(DecodeErrors::single(format!(
-                "expected at least one {label}"
-            )));
+            return Err(DecodeErrors::single(target.missing_message()));
         }
-        decode_many_values(atom_id, &label, matches)
+        decode_many_values(atom_id, target, matches)
     })
 }
 
 fn decode_one_or_more_optional<T>(
     atom_id: AtomId,
-    label: String,
+    target: ValueTarget,
 ) -> DecodeFunction<Option<Vec<T>>>
 where
     T: Value,
@@ -855,17 +906,9 @@ where
         if matches.values_of(atom_id).is_empty() {
             Ok(None)
         } else {
-            decode_many_values(atom_id, &label, matches).map(Some)
+            decode_many_values(atom_id, target, matches).map(Some)
         }
     })
-}
-
-fn option_label(name: OptionName) -> String {
-    format!("`{}`", name.display_long_or_short())
-}
-
-fn positional_label(metavar: &'static str) -> String {
-    format!("<{metavar}>")
 }
 
 /// Named option taking a value (`--mode <MODE>`, `-o <PATH>`).
@@ -885,7 +928,6 @@ where
 {
     let atom_id = AtomId::next();
     let name = name.into();
-    let label = option_label(name);
     let spec = OptionSpec {
         value: ValueSpec::new(atom_id, metavar, T::possible_values()),
         name,
@@ -897,13 +939,7 @@ where
     };
     ValueOption {
         spec,
-        decode: Box::new(move |matches| {
-            decode_last_value(atom_id, &label, matches)?.ok_or_else(|| {
-                DecodeErrors::single(format!(
-                    "missing required option {label}"
-                ))
-            })
-        }),
+        decode: decode_required(atom_id, ValueTarget::Option(name)),
         marker: PhantomData,
     }
 }
@@ -913,17 +949,17 @@ impl<T, A> ValueOption<T, A> {
         mut self,
         arity: Arity,
         default_display: Option<String>,
-        build_decode: impl FnOnce(AtomId, String) -> DecodeFunction<U>,
+        build_decode: impl FnOnce(AtomId, ValueTarget) -> DecodeFunction<U>,
     ) -> ValueOption<U, NextArity> {
         let atom_id = self.spec.value.atom_id;
-        let label = option_label(self.spec.name);
+        let target = ValueTarget::Option(self.spec.name);
         self.spec.value.arity = arity;
         if let Some(display) = default_display {
             self.spec.value.default_display = Some(display);
         }
         ValueOption {
             spec: self.spec,
-            decode: build_decode(atom_id, label),
+            decode: build_decode(atom_id, target),
             marker: PhantomData,
         }
     }
@@ -1014,8 +1050,8 @@ where
         T: Clone,
     {
         let display = value.default_text();
-        self.with_arity(Arity::Defaulted, display, |atom_id, label| {
-            decode_default(atom_id, label, value)
+        self.with_arity(Arity::Defaulted, display, |atom_id, target| {
+            decode_default(atom_id, target, value)
         })
     }
 
@@ -1023,8 +1059,8 @@ where
         self,
         fallback: impl Fn() -> T + 'static,
     ) -> ValueOption<T, Defaulted> {
-        self.with_arity(Arity::Defaulted, None, |atom_id, label| {
-            decode_default_with(atom_id, label, fallback)
+        self.with_arity(Arity::Defaulted, None, |atom_id, target| {
+            decode_default_with(atom_id, target, fallback)
         })
     }
 
@@ -1106,20 +1142,13 @@ where
     T: Value,
 {
     let atom_id = AtomId::next();
-    let label = positional_label(metavar);
     let spec = PositionalSpec {
         value: ValueSpec::new(atom_id, metavar, T::possible_values()),
         dash_dash_mode: DashDashMode::Any,
     };
     Positional {
         spec,
-        decode: Box::new(move |matches| {
-            decode_last_value(atom_id, &label, matches)?.ok_or_else(|| {
-                DecodeErrors::single(format!(
-                    "missing required argument {label}"
-                ))
-            })
-        }),
+        decode: decode_required(atom_id, ValueTarget::Argument(metavar)),
         marker: PhantomData,
     }
 }
@@ -1129,17 +1158,17 @@ impl<T, A> Positional<T, A> {
         mut self,
         arity: Arity,
         default_display: Option<String>,
-        build_decode: impl FnOnce(AtomId, String) -> DecodeFunction<U>,
+        build_decode: impl FnOnce(AtomId, ValueTarget) -> DecodeFunction<U>,
     ) -> Positional<U, NextArity> {
         let atom_id = self.spec.value.atom_id;
-        let label = positional_label(self.spec.value.metavar);
+        let target = ValueTarget::Argument(self.spec.value.metavar);
         self.spec.value.arity = arity;
         if let Some(display) = default_display {
             self.spec.value.default_display = Some(display);
         }
         Positional {
             spec: self.spec,
-            decode: build_decode(atom_id, label),
+            decode: build_decode(atom_id, target),
             marker: PhantomData,
         }
     }
@@ -1202,8 +1231,8 @@ where
         T: Clone,
     {
         let display = value.default_text();
-        self.with_arity(Arity::Defaulted, display, |atom_id, label| {
-            decode_default(atom_id, label, value)
+        self.with_arity(Arity::Defaulted, display, |atom_id, target| {
+            decode_default(atom_id, target, value)
         })
     }
 
@@ -1211,8 +1240,8 @@ where
         self,
         fallback: impl Fn() -> T + 'static,
     ) -> Positional<T, Defaulted> {
-        self.with_arity(Arity::Defaulted, None, |atom_id, label| {
-            decode_default_with(atom_id, label, fallback)
+        self.with_arity(Arity::Defaulted, None, |atom_id, target| {
+            decode_default_with(atom_id, target, fallback)
         })
     }
 
@@ -1368,62 +1397,56 @@ where
     }
 
     Parser::new(Schema::OneOf(schemas), move |matches| {
-        let matched_indices: Vec<usize> = compiled_branches
+        let matched_branches: Vec<&OneOfBranch<T>> = compiled_branches
             .iter()
-            .enumerate()
-            .filter_map(|(index, branch)| {
-                branch.match_set.any_matched(matches).then_some(index)
-            })
+            .filter(|branch| branch.match_set.any_matched(matches))
             .collect();
 
-        match matched_indices.as_slice() {
-            [index] => {
-                let Some(branch) = compiled_branches.get(*index) else {
-                    return Err(DecodeErrors::single(
-                        "internal one_of error".to_owned(),
-                    ));
-                };
-                (branch.decode)(matches)
-            }
+        match matched_branches.as_slice() {
+            [branch] => (branch.decode)(matches),
             [] => {
-                let mut has_empty_capable = false;
-                let mut combined_errors = DecodeErrors::default();
+                let mut combined_errors: Option<DecodeErrors> = None;
                 for branch in &compiled_branches {
                     if branch.can_match_empty {
-                        has_empty_capable = true;
                         match (branch.decode)(matches) {
                             Ok(value) => return Ok(value),
                             Err(error) => {
                                 combined_errors =
-                                    combined_errors.merge(error);
+                                    Some(match combined_errors {
+                                        Some(existing) => {
+                                            existing.merge(error)
+                                        }
+                                        None => error,
+                                    });
                             }
                         }
                     }
                 }
-                if has_empty_capable {
-                    return Err(combined_errors);
+                if let Some(errors) = combined_errors {
+                    return Err(errors);
                 }
                 let choices: Vec<&str> = compiled_branches
                     .iter()
                     .map(|branch| branch.label.as_str())
                     .collect();
                 Err(DecodeErrors::single(format!(
-                    "expected one of: {}",
+                    "expected one of {}",
                     choices.join(", ")
                 )))
             }
-            _ => {
-                let branch_names: Vec<&str> = matched_indices
+            [first, second] => Err(DecodeErrors::single(format!(
+                "{} and {} cannot be used together",
+                first.label, second.label
+            ))),
+            [preceding @ .., last] => {
+                let preceding_labels = preceding
                     .iter()
-                    .filter_map(|&index| {
-                        compiled_branches
-                            .get(index)
-                            .map(|branch| branch.label.as_str())
-                    })
-                    .collect();
+                    .map(|branch| branch.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 Err(DecodeErrors::single(format!(
-                    "{} cannot be used together",
-                    branch_names.join(" and ")
+                    "{preceding_labels}, and {} cannot be used together",
+                    last.label
                 )))
             }
         }
@@ -1453,26 +1476,19 @@ impl EarlyExit {
         }
     }
 
-    pub(crate) fn stdout_styled(plain: String, colored: String) -> Self {
+    pub(crate) fn stdout_styled(rendered: RenderedText) -> Self {
         Self {
             stream: ExitStream::Stdout,
-            plain,
-            colored: Some(colored),
+            plain: rendered.plain,
+            colored: Some(rendered.colored),
         }
     }
 
-    pub(crate) fn stderr(message: &str) -> Self {
-        let plain = format!("Error: {message}\n");
-        let colored = format!(
-            "\x1b[{};{}mError:\x1b[{}m {message}\n",
-            fg::Red::ATTR,
-            style::Bold::ATTR,
-            style::Reset::ATTR,
-        );
+    pub(crate) fn stderr_styled(rendered: RenderedText) -> Self {
         Self {
             stream: ExitStream::Stderr,
-            plain,
-            colored: Some(colored),
+            plain: rendered.plain,
+            colored: Some(rendered.colored),
         }
     }
 
@@ -1529,6 +1545,24 @@ impl EarlyExit {
 pub struct Command<T> {
     spec: CommandSpec,
     decode: DecodeFunction<T>,
+}
+
+impl<T> Command<T> {
+    pub(crate) const fn spec(&self) -> &CommandSpec {
+        &self.spec
+    }
+
+    fn error_exit(
+        &self,
+        messages: &[String],
+        scope: Option<&ResolvedScope<'_>>,
+    ) -> EarlyExit {
+        EarlyExit::stderr_styled(help::render_error(
+            messages,
+            scope,
+            self.spec.name,
+        ))
+    }
 }
 
 impl Command<()> {
@@ -1674,49 +1708,44 @@ where
     {
         let collected_args: Vec<OsString> =
             args.into_iter().map(Into::into).collect();
-        let completion_spec = self.spec.builtin_completion_spec();
+        let completion_command =
+            complete::builtin_completion_command(&self.spec);
+        let completion_spec =
+            completion_command.as_ref().map(Command::spec);
+
         match engine::parse_raw(
             &self.spec,
-            completion_spec.as_ref(),
+            completion_spec,
             argv0.as_ref(),
             &collected_args,
         ) {
-            Ok(ParseOutcome::Matched(raw_matches)) => {
-                (self.decode)(&raw_matches).map_err(|errors| {
-                    EarlyExit::stderr(&errors.messages().join("\n"))
+            Ok(ParseOutcome::Matched { matches, scope }) => {
+                if let Some(completion) = &completion_command
+                    && let Some((matched_command_id, subcommand_matches)) =
+                        &matches.subcommand
+                    && *matched_command_id == completion.spec.command_id
+                {
+                    return match (completion.decode)(subcommand_matches) {
+                        Ok(script) => Err(EarlyExit::stdout(script)),
+                        Err(errors) => Err(self
+                            .error_exit(errors.messages(), Some(&scope))),
+                    };
+                }
+
+                (self.decode)(&matches).map_err(|errors| {
+                    self.error_exit(errors.messages(), Some(&scope))
                 })
             }
-            Ok(ParseOutcome::Help {
-                path,
-                command,
-                is_root,
-                globals,
-            }) => {
-                let RenderedHelp { plain, colored } =
-                    help::render_help(&path, command, is_root, &globals);
-                Err(EarlyExit::stdout_styled(plain, colored))
+            Ok(ParseOutcome::Help(scope)) => {
+                Err(EarlyExit::stdout_styled(help::render_help(&scope)))
             }
             Ok(ParseOutcome::Version { name, version }) => {
                 Err(EarlyExit::stdout(format!("{name} {version}\n")))
             }
-            Ok(ParseOutcome::Completion { shell, applet }) => {
-                if let Some(subcommand_name) = applet {
-                    let Some(script) = complete::subcommand_script(
-                        &self.spec,
-                        &subcommand_name,
-                        shell,
-                    ) else {
-                        return Err(EarlyExit::stderr(&format!(
-                            "unknown subcommand `{subcommand_name}`"
-                        )));
-                    };
-                    return Err(EarlyExit::stdout(script));
-                }
-                Err(EarlyExit::stdout(complete::root_script(
-                    &self.spec, shell,
-                )))
+            Err(failure) => {
+                Err(self
+                    .error_exit(&failure.errors, failure.scope.as_deref()))
             }
-            Err(errors) => Err(EarlyExit::stderr(&errors.join("\n"))),
         }
     }
 
