@@ -1,30 +1,63 @@
 use std::ffi::OsStr;
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt as _;
-use std::path::Path;
+use std::fmt;
 
 use indoc::formatdoc;
 
-use crate::COMPLETION_ABOUT;
 use crate::COMPLETION_COMMAND;
+use crate::COMPLETION_ENV_VAR;
 use crate::Candidate;
-use crate::Choice as _;
+use crate::HELP_DESCRIPTION;
 use crate::HELP_FLAG;
+use crate::Name;
 use crate::Shell;
+use crate::VERSION_DESCRIPTION;
 use crate::VERSION_FLAG;
 use crate::engine;
-use crate::schema::Arity;
-use crate::schema::CmdSpec;
-use crate::schema::NamedSpecs;
-use crate::schema::OptSpec;
-use crate::schema::PosSpec;
-use crate::schema::StrictMode;
-use crate::schema::push_fmt;
+use crate::engine::CompletionTarget;
+use crate::schema::AtomId;
+use crate::schema::CommandSpec;
+use crate::schema::ScopeSpecs;
+use crate::schema::ValueSpec;
 
-pub fn format_script(names: &[&str], shell: Shell) -> String {
-    const FALLBACK_APP_NAME: &str = "app";
+pub fn root_script(root: &CommandSpec, shell: Shell) -> String {
+    let mut names = vec![root.name];
+    if root.multicall {
+        for command in root.schema.top_commands() {
+            names.push(command.name);
+        }
+        if root.has_completion {
+            names.push(COMPLETION_COMMAND);
+        }
+    }
+    format_script(&names, shell)
+}
 
-    let primary_name = names.first().copied().unwrap_or(FALLBACK_APP_NAME);
+pub fn subcommand_script(
+    root: &CommandSpec,
+    subcommand: &str,
+    shell: Shell,
+) -> Option<String> {
+    let found = root
+        .schema
+        .top_commands()
+        .into_iter()
+        .any(|command| command.name == subcommand);
+    (found || (root.has_completion && subcommand == COMPLETION_COMMAND))
+        .then(|| format_script(&[subcommand], shell))
+}
+
+fn write_formatted(buffer: &mut String, args: fmt::Arguments<'_>) {
+    if fmt::write(buffer, args).is_err() {
+        // String::write_fmt is infallible.
+    }
+}
+
+fn format_script(names: &[&str], shell: Shell) -> String {
+    const FALLBACK_COMMAND_NAME: &str = "app";
+
+    let primary_name =
+        names.first().copied().unwrap_or(FALLBACK_COMMAND_NAME);
     let function_suffix: String = primary_name
         .chars()
         .map(|character| {
@@ -43,7 +76,7 @@ pub fn format_script(names: &[&str], shell: Shell) -> String {
                 _ino_cli_complete_{function_suffix}() {{
                     local IFS=$'\n'
                     local out
-                    out=$(_INO_CLI_COMPLETE=bash "${{COMP_WORDS[@]:0:COMP_CWORD+1}}" 2>/dev/null) || return 0
+                    out=$({COMPLETION_ENV_VAR}=bash "${{COMP_WORDS[@]:0:COMP_CWORD+1}}" 2>/dev/null) || return 0
                     COMPREPLY=()
                     while IFS= read -r line; do
                         [ -n "$line" ] && COMPREPLY+=("${{line%%$'\t'*}}")
@@ -52,7 +85,7 @@ pub fn format_script(names: &[&str], shell: Shell) -> String {
             "#};
             script.push_str(&bash);
             for name in names {
-                push_fmt(
+                write_formatted(
                     &mut script,
                     format_args!(
                         "complete -o nosort -F _ino_cli_complete_{function_suffix} {name}\n"
@@ -61,13 +94,13 @@ pub fn format_script(names: &[&str], shell: Shell) -> String {
             }
         }
         Shell::Zsh => {
-            let joined = names.join(" ");
+            let joined_names = names.join(" ");
             let zsh = formatdoc! {r#"
-                #compdef {joined}
+                #compdef {joined_names}
                 _ino_cli_complete_{function_suffix}() {{
                     local -a raw entries
                     local line val desc
-                    raw=("${{(@f)$(_INO_CLI_COMPLETE=zsh "${{(@)words[1,CURRENT]}}" 2>/dev/null)}}")
+                    raw=("${{(@f)$({COMPLETION_ENV_VAR}=zsh "${{(@)words[1,CURRENT]}}" 2>/dev/null)}}")
                     for line in "${{raw[@]}}"; do
                         [[ -z "$line" ]] && continue
                         if [[ "$line" == *$'\t'* ]]; then
@@ -80,7 +113,7 @@ pub fn format_script(names: &[&str], shell: Shell) -> String {
                     done
                     _describe 'values' entries
                 }}
-                compdef _ino_cli_complete_{function_suffix} {joined}
+                compdef _ino_cli_complete_{function_suffix} {joined_names}
             "#};
             script.push_str(&zsh);
         }
@@ -90,12 +123,12 @@ pub fn format_script(names: &[&str], shell: Shell) -> String {
                     set -l tokens (commandline -opc)
                     set -l current (commandline -ct)
                     set -l rest $tokens[2..]
-                    _INO_CLI_COMPLETE=fish $tokens[1] $rest "$current" 2>/dev/null
+                    {COMPLETION_ENV_VAR}=fish $tokens[1] $rest "$current" 2>/dev/null
                 end
             "#};
             script.push_str(&fish);
             for name in names {
-                push_fmt(
+                write_formatted(
                     &mut script,
                     format_args!(
                         "complete -f -c {name} -a '(_ino_cli_complete_{function_suffix})'\n"
@@ -108,7 +141,7 @@ pub fn format_script(names: &[&str], shell: Shell) -> String {
                 let elvish = formatdoc! {r#"
                     set edit:completion:arg-completer[{name}] = {{ |@args|
                         var rest = $args[1..]
-                        var @lines = (E:_INO_CLI_COMPLETE=elvish {name} $@rest)
+                        var @lines = (E:{COMPLETION_ENV_VAR}=elvish {name} $@rest)
                         use str
                         for line $lines {{
                             var @parts = (str:split "\t" $line)
@@ -143,7 +176,7 @@ pub fn format_candidates(
                 Shell::Zsh | Shell::Fish | Shell::Elvish,
                 Some(description),
             ) => {
-                push_fmt(
+                write_formatted(
                     &mut output,
                     format_args!("{}\t{description}\n", candidate.value),
                 );
@@ -154,325 +187,152 @@ pub fn format_candidates(
 }
 
 pub fn collect_candidates(
-    root: &CmdSpec,
-    multicall: bool,
-    with_completion_command: bool,
+    root: &CommandSpec,
     argv0: &OsStr,
     words: &[OsString],
 ) -> Vec<Candidate> {
-    let mut current_cmd = root;
-    let mut is_root = true;
-    let mut global_specs = NamedSpecs::default();
-
-    if multicall
-        && let Some(invoked) =
-            Path::new(argv0).file_name().and_then(OsStr::to_str)
-        && invoked != root.name
-    {
-        if with_completion_command && invoked == COMPLETION_COMMAND {
-            return complete_builtin_completion(root, words);
+    let (preceding_words, raw_cursor) = match words.split_last() {
+        Some((last, preceding_words)) => {
+            (preceding_words, last.as_os_str())
         }
-        if let Some(subcommand) =
-            engine::collect_top_commands(&root.schema)
-                .into_iter()
-                .find(|cmd| cmd.name == invoked)
-        {
-            global_specs.collect_global_specs(&root.schema);
-            current_cmd = subcommand;
-            is_root = false;
-        } else {
-            return Vec::new();
-        }
-    }
-
-    let (completed, raw_cursor) = match words.split_last() {
-        Some((last, prefix)) => (prefix, last.as_os_str()),
         None => (&[][..], OsStr::new("")),
     };
-
-    let mut after_dash_dash = false;
-    let mut expecting_option: Option<&OptSpec> = None;
-    let mut normal_positional_count = 0_usize;
-    let mut strict_positional_count = 0_usize;
-
-    for (index, word) in completed.iter().enumerate() {
-        if expecting_option.take().is_some() {
-            continue;
-        }
-
-        if after_dash_dash {
-            strict_positional_count += 1;
-            continue;
-        }
-
-        if word == "--" {
-            after_dash_dash = true;
-            continue;
-        }
-
-        if let Some(long_body) = word.as_bytes().strip_prefix(b"--") {
-            if long_body.contains(&b'=') {
-                continue;
-            }
-            if let Ok(long_name) = std::str::from_utf8(long_body)
-                && let Some(opt) = engine::find_opt_long(
-                    &current_cmd.schema,
-                    &global_specs,
-                    long_name,
-                )
-                && !opt.require_equals
-            {
-                expecting_option = Some(opt);
-            }
-            continue;
-        }
-
-        if let Some(short_body) = word.as_bytes().strip_prefix(b"-")
-            && !short_body.is_empty()
-            && let Ok(short_text) = std::str::from_utf8(short_body)
-            && short_text.chars().count() == 1
-            && let Some(short_char) = short_text.chars().next()
-            && let Some(opt) = engine::find_opt_short(
-                &current_cmd.schema,
-                &global_specs,
-                short_char,
-            )
-            && !opt.require_equals
-        {
-            expecting_option = Some(opt);
-            continue;
-        }
-
-        if normal_positional_count == 0
-            && let Some(word_text) = word.to_str()
-        {
-            if is_root
-                && with_completion_command
-                && word_text == COMPLETION_COMMAND
-            {
-                let remaining = completed.get(index + 1..).unwrap_or(&[]);
-                return complete_builtin_completion(root, remaining);
-            }
-            if let Some(subcommand) =
-                engine::find_subcommand(&current_cmd.schema, word_text)
-            {
-                global_specs.collect_global_specs(&current_cmd.schema);
-                current_cmd = subcommand;
-                is_root = false;
-                normal_positional_count = 0;
-                strict_positional_count = 0;
-                continue;
-            }
-        }
-
-        normal_positional_count += 1;
-    }
-
     let cursor = raw_cursor.to_str().unwrap_or("");
+    let completion_spec = root.builtin_completion_spec();
 
-    if let Some(opt) = expecting_option {
-        return complete_opt_value(opt, cursor);
-    }
-
-    if !after_dash_dash && cursor.starts_with('-') {
-        return complete_flag_or_opt(current_cmd, &global_specs, cursor);
-    }
-
-    let mut candidates = Vec::new();
-    if !after_dash_dash && normal_positional_count == 0 {
-        for subcommand in engine::collect_top_commands(&current_cmd.schema)
-        {
-            if subcommand.name.starts_with(cursor) {
-                candidates.push(Candidate {
-                    value: subcommand.name.to_owned(),
-                    description: subcommand
-                        .about
-                        .as_deref()
-                        .and_then(|text| text.lines().next())
-                        .map(ToOwned::to_owned),
-                });
-            }
-        }
-        if is_root
-            && with_completion_command
-            && COMPLETION_COMMAND.starts_with(cursor)
-        {
-            candidates.push(Candidate::with_description(
-                COMPLETION_COMMAND,
-                COMPLETION_ABOUT,
-            ));
-        }
-    }
-
-    let mut positional_specs = Vec::new();
-    engine::collect_positions(
-        &current_cmd.schema,
-        false,
-        &mut positional_specs,
-    );
-    let positional_index = if after_dash_dash {
-        strict_positional_count
-    } else {
-        normal_positional_count
-    };
-    if let Some(spec) = pick_active_pos(
-        &positional_specs,
-        after_dash_dash,
-        positional_index,
+    match engine::completion_target(
+        root,
+        completion_spec.as_ref(),
+        argv0,
+        preceding_words,
+        cursor,
     ) {
-        candidates.extend(complete_pos_value(spec, cursor));
+        None => Vec::new(),
+        Some(CompletionTarget::OptionValue(option)) => {
+            complete_value(&option.value, cursor)
+        }
+        Some(CompletionTarget::FlagOrOption { command, specs }) => {
+            complete_flag_or_option(command, &specs, cursor)
+        }
+        Some(CompletionTarget::Argument {
+            commands,
+            positional,
+        }) => {
+            let mut candidates: Vec<Candidate> = commands
+                .into_iter()
+                .filter(|command| command.name.starts_with(cursor))
+                .map(command_candidate)
+                .collect();
+            if let Some(positional) = positional {
+                if positional.value.atom_id == AtomId::COMPLETION_APPLET {
+                    candidates.extend(
+                        root.schema
+                            .top_commands()
+                            .into_iter()
+                            .filter(|command| {
+                                command.name.starts_with(cursor)
+                            })
+                            .map(command_candidate),
+                    );
+                } else {
+                    candidates
+                        .extend(complete_value(&positional.value, cursor));
+                }
+            }
+            candidates
+        }
     }
-
-    candidates
 }
 
-fn complete_builtin_completion(
-    root: &CmdSpec,
-    words: &[OsString],
-) -> Vec<Candidate> {
-    let top_commands = engine::collect_top_commands(&root.schema);
-    let (completed, raw_cursor) = match words.split_last() {
-        Some((last, prefix)) => (prefix, last.as_os_str()),
-        None => (&[][..], OsStr::new("")),
-    };
-    let cursor = raw_cursor.to_str().unwrap_or("");
-    let positional_count = completed
-        .iter()
-        .filter(|word| !word.to_string_lossy().starts_with('-'))
-        .count();
-
-    if positional_count == 0 {
-        return Shell::VARIANTS
-            .iter()
-            .filter(|&&(name, _)| name.starts_with(cursor))
-            .map(|&(name, _)| Candidate::new(name))
-            .collect();
+fn command_candidate(command: &CommandSpec) -> Candidate {
+    Candidate {
+        value: command.name.to_owned(),
+        description: command
+            .about
+            .as_deref()
+            .and_then(|text| text.lines().next())
+            .map(ToOwned::to_owned),
     }
-    if positional_count == 1 && !top_commands.is_empty() {
-        return top_commands
-            .into_iter()
-            .filter(|cmd| cmd.name.starts_with(cursor))
-            .map(|cmd| Candidate {
-                value: cmd.name.to_owned(),
-                description: cmd
-                    .about
-                    .as_deref()
-                    .and_then(|text| text.lines().next())
-                    .map(ToOwned::to_owned),
-            })
-            .collect();
-    }
-    Vec::new()
 }
 
-fn complete_opt_value(opt: &OptSpec, cursor: &str) -> Vec<Candidate> {
-    if let Some(completer) = &opt.completer {
+fn complete_value(spec: &ValueSpec, cursor: &str) -> Vec<Candidate> {
+    if let Some(completer) = &spec.completer {
         return completer.complete(cursor);
     }
-    opt.possible_values
+    spec.possible_values
         .iter()
         .filter(|value| value.starts_with(cursor))
         .map(|&value| Candidate::new(value))
         .collect()
 }
 
-fn complete_pos_value(pos: &PosSpec, cursor: &str) -> Vec<Candidate> {
-    if let Some(completer) = &pos.completer {
-        return completer.complete(cursor);
+fn push_named_candidate(
+    candidates: &mut Vec<Candidate>,
+    name: Name,
+    hidden: bool,
+    help: Option<&String>,
+    cursor: &str,
+) {
+    if hidden {
+        return;
     }
-    pos.possible_values
-        .iter()
-        .filter(|value| value.starts_with(cursor))
-        .map(|&value| Candidate::new(value))
-        .collect()
+    let token = name.display_long_or_short();
+    if token.starts_with(cursor) {
+        candidates.push(Candidate {
+            value: token,
+            description: help.cloned(),
+        });
+    }
 }
 
-fn complete_flag_or_opt(
-    cmd: &CmdSpec,
-    global_specs: &NamedSpecs<'_>,
+fn complete_flag_or_option(
+    command: &CommandSpec,
+    scope_specs: &ScopeSpecs<'_>,
     cursor: &str,
 ) -> Vec<Candidate> {
-    if let Some((flag_name, value_prefix)) = cursor.split_once('=')
-        && let Some(long_name) = flag_name.strip_prefix("--")
-        && let Some(opt) =
-            engine::find_opt_long(&cmd.schema, global_specs, long_name)
+    if let Some((option_token, value_prefix)) = cursor.split_once('=')
+        && let Some(long_name) = option_token.strip_prefix("--")
+        && let Some(option_entry) = scope_specs.find_option_long(long_name)
     {
-        return complete_opt_value(opt, value_prefix)
+        return complete_value(&option_entry.spec.value, value_prefix)
             .into_iter()
             .map(|candidate| Candidate {
-                value: format!("{flag_name}={}", candidate.value),
+                value: format!("{option_token}={}", candidate.value),
                 description: candidate.description,
             })
             .collect();
     }
 
-    let mut named_specs = global_specs.clone();
-    named_specs.collect_local_specs(&cmd.schema);
-
     let mut candidates = Vec::new();
-    for flag in named_specs.flags {
-        if flag.hidden {
-            continue;
-        }
-        let token = flag.name.display_long_or_short();
-        if token.starts_with(cursor) {
-            candidates.push(Candidate {
-                value: token,
-                description: flag.help.clone(),
-            });
-        }
+    for entry in &scope_specs.flags {
+        push_named_candidate(
+            &mut candidates,
+            entry.spec.name,
+            entry.spec.hidden,
+            entry.spec.help.as_ref(),
+            cursor,
+        );
     }
-    for opt in named_specs.options {
-        if opt.hidden {
-            continue;
-        }
-        let token = opt.name.display_long_or_short();
-        if token.starts_with(cursor) {
-            candidates.push(Candidate {
-                value: token,
-                description: opt.help.clone(),
-            });
-        }
+    for entry in &scope_specs.options {
+        push_named_candidate(
+            &mut candidates,
+            entry.spec.name,
+            entry.spec.value.hidden,
+            entry.spec.value.help.as_ref(),
+            cursor,
+        );
     }
     if HELP_FLAG.starts_with(cursor) {
-        candidates
-            .push(Candidate::with_description(HELP_FLAG, "Print help"));
+        candidates.push(Candidate::with_description(
+            HELP_FLAG,
+            HELP_DESCRIPTION,
+        ));
     }
-    if cmd.version.is_some() && VERSION_FLAG.starts_with(cursor) {
+    if command.version.is_some() && VERSION_FLAG.starts_with(cursor) {
         candidates.push(Candidate::with_description(
             VERSION_FLAG,
-            "Print version",
+            VERSION_DESCRIPTION,
         ));
     }
     candidates
-}
-
-fn pick_active_pos<'cmd>(
-    positionals: &[engine::PosEntry<'cmd>],
-    after_dash_dash: bool,
-    index: usize,
-) -> Option<&'cmd PosSpec> {
-    let applicable: Vec<&PosSpec> = positionals
-        .iter()
-        .filter(|entry| match entry.spec.strict_mode {
-            StrictMode::Any => true,
-            StrictMode::BeforeDashDash => !after_dash_dash,
-            StrictMode::AfterDashDash => after_dash_dash,
-        })
-        .map(|entry| entry.spec)
-        .collect();
-
-    let mut remaining_before = index;
-    for spec in applicable {
-        match spec.arity {
-            Arity::Many | Arity::Many1 => return Some(spec),
-            Arity::Req | Arity::Opt | Arity::Defaulted => {
-                if remaining_before == 0 {
-                    return Some(spec);
-                }
-                remaining_before -= 1;
-            }
-        }
-    }
-    None
 }

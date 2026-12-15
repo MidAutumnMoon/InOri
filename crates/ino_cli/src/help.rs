@@ -1,31 +1,38 @@
+use std::fmt;
+
 use ino_color::AnsiSgr as _;
 use ino_color::fg;
 use ino_color::style;
 use unicode_width::UnicodeWidthStr as _;
 
-use crate::ANSI_RESET;
 use crate::COMPLETION_ABOUT;
 use crate::COMPLETION_COMMAND;
+use crate::HELP_DESCRIPTION;
 use crate::HELP_LONG;
 use crate::HELP_SHORT;
 use crate::Name;
+use crate::VERSION_DESCRIPTION;
 use crate::VERSION_LONG;
 use crate::VERSION_SHORT;
 use crate::schema::Arity;
-use crate::schema::CmdGroupSpec;
-use crate::schema::CmdSpec;
+use crate::schema::CommandGroupSpec;
+use crate::schema::CommandSpec;
 use crate::schema::FlagSpec;
-use crate::schema::NamedSpecs;
-use crate::schema::OptSpec;
-use crate::schema::PosSpec;
+use crate::schema::OptionSpec;
+use crate::schema::PositionalSpec;
 use crate::schema::Schema;
+use crate::schema::ScopeSpecs;
 use crate::schema::StrictMode;
-use crate::schema::SubcommandsSpec;
-use crate::schema::push_fmt;
+use crate::schema::ValueSpec;
 
-const INDENT: &str = "    ";
+const ROW_INDENT: &str = "    ";
 const COLUMN_GAP: usize = 2;
 const MAX_INLINE_OPTIONAL_OPTIONS: usize = 2;
+
+pub struct RenderedHelp {
+    pub plain: String,
+    pub colored: String,
+}
 
 #[derive(Clone, Copy)]
 enum TextStyle {
@@ -35,29 +42,34 @@ enum TextStyle {
 }
 
 struct HelpWriter {
-    plain_text: String,
-    styled_spans: Vec<(usize, usize, TextStyle)>,
+    plain: String,
+    colored: String,
 }
 
 impl HelpWriter {
     fn new() -> Self {
         Self {
-            plain_text: String::new(),
-            styled_spans: Vec::new(),
+            plain: String::new(),
+            colored: String::new(),
         }
     }
 
     fn push_plain(&mut self, text: &str) {
-        self.plain_text.push_str(text);
+        self.plain.push_str(text);
+        self.colored.push_str(text);
     }
 
     fn push_styled(&mut self, text_style: TextStyle, text: &str) {
-        let start = self.plain_text.len();
-        self.plain_text.push_str(text);
-        let end = self.plain_text.len();
-        if start < end {
-            self.styled_spans.push((start, end, text_style));
+        if text.is_empty() {
+            return;
         }
+        self.plain.push_str(text);
+        push_style_prefix(&mut self.colored, text_style);
+        self.colored.push_str(text);
+        write_formatted(
+            &mut self.colored,
+            format_args!("\x1b[{}m", style::Reset::ATTR),
+        );
     }
 
     fn push_heading(&mut self, heading: &str) {
@@ -76,33 +88,23 @@ impl HelpWriter {
         self.push_plain("\n");
     }
 
-    fn finish(self) -> (String, String) {
-        let mut colored_text =
-            String::with_capacity(self.plain_text.len());
-        let mut offset = 0_usize;
-        for (start, end, text_style) in &self.styled_spans {
-            if let Some(plain_segment) =
-                self.plain_text.get(offset..*start)
-            {
-                colored_text.push_str(plain_segment);
-            }
-            push_style_prefix(&mut colored_text, *text_style);
-            if let Some(styled_text) = self.plain_text.get(*start..*end) {
-                colored_text.push_str(styled_text);
-            }
-            colored_text.push_str(ANSI_RESET);
-            offset = *end;
+    fn finish(self) -> RenderedHelp {
+        RenderedHelp {
+            plain: self.plain,
+            colored: self.colored,
         }
-        if let Some(remaining_text) = self.plain_text.get(offset..) {
-            colored_text.push_str(remaining_text);
-        }
-        (self.plain_text, colored_text)
+    }
+}
+
+fn write_formatted(buffer: &mut String, args: fmt::Arguments<'_>) {
+    if fmt::write(buffer, args).is_err() {
+        // String::write_fmt is infallible.
     }
 }
 
 fn push_style_prefix(output: &mut String, text_style: TextStyle) {
     match text_style {
-        TextStyle::Heading => push_fmt(
+        TextStyle::Heading => write_formatted(
             output,
             format_args!(
                 "\x1b[{};{}m",
@@ -111,35 +113,47 @@ fn push_style_prefix(output: &mut String, text_style: TextStyle) {
             ),
         ),
         TextStyle::Syntax => {
-            push_fmt(output, format_args!("\x1b[{}m", fg::Green::ATTR));
+            write_formatted(
+                output,
+                format_args!("\x1b[{}m", fg::Green::ATTR),
+            );
         }
         TextStyle::Dim => {
-            push_fmt(output, format_args!("\x1b[{}m", style::Dim::ATTR));
+            write_formatted(
+                output,
+                format_args!("\x1b[{}m", style::Dim::ATTR),
+            );
         }
     }
 }
 
 pub fn render_help(
-    command_path: &[String],
-    cmd: &CmdSpec,
+    command_path: &[&str],
+    command: &CommandSpec,
     is_root: bool,
-    with_completion_command: bool,
-    global_specs: &NamedSpecs<'_>,
-) -> (String, String) {
+    globals: &ScopeSpecs<'_>,
+) -> RenderedHelp {
     let mut writer = HelpWriter::new();
 
-    if let Some(about) = &cmd.about {
+    if let Some(about) = &command.about {
         writer.push_plain(about.trim_end());
         writer.push_plain("\n\n");
     }
+
+    let include_completion = is_root && command.has_completion;
+    let mut subcommand_groups = Vec::new();
+    command
+        .schema
+        .collect_subcommand_groups(&mut subcommand_groups);
 
     writer.push_heading("Usage:");
     writer.push_plain(" ");
     writer.push_plain(&command_path.join(" "));
     let usage = render_usage(
-        &cmd.schema,
-        is_root && with_completion_command,
-        global_specs,
+        &command.schema,
+        include_completion,
+        &subcommand_groups,
+        globals,
     );
     if !usage.is_empty() {
         writer.push_plain(" ");
@@ -147,8 +161,15 @@ pub fn render_help(
     }
     writer.newline();
 
-    let mut positional_rows = Vec::new();
-    collect_positional_rows(&cmd.schema, &mut positional_rows);
+    let mut positional_specs = Vec::new();
+    command
+        .schema
+        .collect_positional_specs(&mut positional_specs);
+    let positional_rows: Vec<HelpRow> = positional_specs
+        .into_iter()
+        .filter(|spec| !spec.value.hidden)
+        .map(positional_row)
+        .collect();
     if !positional_rows.is_empty() {
         writer.newline();
         writer.push_heading("Arguments:");
@@ -156,30 +177,50 @@ pub fn render_help(
         write_rows(&mut writer, &positional_rows);
     }
 
-    let mut sections: Vec<(Option<&'static str>, Vec<HelpRow>)> =
-        Vec::new();
-    collect_option_sections(&cmd.schema, None, &mut sections);
+    let mut ungrouped_options = Vec::new();
+    let mut grouped_sections: Vec<OptionSection> = Vec::new();
+    collect_option_sections(
+        &command.schema,
+        None,
+        &mut ungrouped_options,
+        &mut grouped_sections,
+    );
 
-    let mut root_options = take_ungrouped_rows(&mut sections);
-    for flag in &global_specs.flags {
-        if !flag.hidden {
-            root_options.push(flag_row(flag));
+    for entry in &globals.flags {
+        if !entry.spec.hidden {
+            ungrouped_options.push(flag_row(entry.spec));
         }
     }
-    for opt in &global_specs.options {
-        if !opt.hidden {
-            root_options.push(opt_row(opt));
+    for entry in &globals.options {
+        if !entry.spec.value.hidden {
+            ungrouped_options.push(option_row(entry.spec));
         }
     }
-    root_options.push(HelpRow {
-        syntax: format!("-{HELP_SHORT}, --{HELP_LONG}"),
-        description: "Print help".to_owned(),
+
+    let local_specs = ScopeSpecs::for_local(&command.schema);
+    let help_name = if local_specs.has_short(HELP_SHORT)
+        || globals.has_short(HELP_SHORT)
+    {
+        Name::from(HELP_LONG)
+    } else {
+        Name::from((HELP_SHORT, HELP_LONG))
+    };
+    ungrouped_options.push(HelpRow {
+        syntax: help_name.display_help(),
+        description: HELP_DESCRIPTION.to_owned(),
         metadata: Vec::new(),
     });
-    if cmd.version.is_some() {
-        root_options.push(HelpRow {
-            syntax: format!("-{VERSION_SHORT}, --{VERSION_LONG}"),
-            description: "Print version".to_owned(),
+    if command.version.is_some() {
+        let version_name = if local_specs.has_short(VERSION_SHORT)
+            || globals.has_short(VERSION_SHORT)
+        {
+            Name::from(VERSION_LONG)
+        } else {
+            Name::from((VERSION_SHORT, VERSION_LONG))
+        };
+        ungrouped_options.push(HelpRow {
+            syntax: version_name.display_help(),
+            description: VERSION_DESCRIPTION.to_owned(),
             metadata: Vec::new(),
         });
     }
@@ -187,23 +228,21 @@ pub fn render_help(
     writer.newline();
     writer.push_heading("Options:");
     writer.newline();
-    write_rows(&mut writer, &root_options);
+    write_rows(&mut writer, &ungrouped_options);
 
-    for (title, rows) in sections {
-        if let Some(heading) = title
-            && !rows.is_empty()
-        {
+    for section in grouped_sections {
+        if !section.rows.is_empty() {
             writer.newline();
-            writer.push_heading(&format!("{heading}:"));
+            writer.push_heading(&format!("{}:", section.heading));
             writer.newline();
-            write_rows(&mut writer, &rows);
+            write_rows(&mut writer, &section.rows);
         }
     }
 
     render_command_sections(
         &mut writer,
-        &cmd.schema,
-        is_root && with_completion_command,
+        &subcommand_groups,
+        include_completion,
     );
 
     writer.finish()
@@ -215,96 +254,85 @@ struct HelpRow {
     metadata: Vec<String>,
 }
 
+struct OptionSection {
+    heading: &'static str,
+    rows: Vec<HelpRow>,
+}
+
+struct ValueSyntax {
+    metavar: &'static str,
+    require_equals: bool,
+}
+
 fn write_rows(writer: &mut HelpWriter, rows: &[HelpRow]) {
-    let width =
+    let max_syntax_width =
         rows.iter().map(|row| row.syntax.width()).max().unwrap_or(0);
     for row in rows {
-        writer.push_plain(INDENT);
+        writer.push_plain(ROW_INDENT);
         writer.push_syntax(&row.syntax);
 
-        let mut detail = row.description.clone();
-        for tag in &row.metadata {
-            if !detail.is_empty() {
-                detail.push(' ');
-            }
-            detail.push_str(tag);
-        }
-
-        if !detail.is_empty() {
-            let padding =
-                width.saturating_sub(row.syntax.width()) + COLUMN_GAP;
+        if !row.description.is_empty() || !row.metadata.is_empty() {
+            let padding = max_syntax_width
+                .saturating_sub(row.syntax.width())
+                + COLUMN_GAP;
             for _ in 0..padding {
                 writer.push_plain(" ");
             }
-            if row.description.is_empty() {
-                writer.push_dim(&detail);
+            let mut needs_space = if row.description.is_empty() {
+                false
             } else {
                 writer.push_plain(&row.description);
-                for tag in &row.metadata {
+                true
+            };
+            for tag in &row.metadata {
+                if needs_space {
                     writer.push_plain(" ");
-                    writer.push_dim(tag);
                 }
+                writer.push_dim(tag);
+                needs_space = true;
             }
         }
         writer.newline();
     }
 }
 
-fn take_ungrouped_rows(
-    sections: &mut Vec<(Option<&'static str>, Vec<HelpRow>)>,
-) -> Vec<HelpRow> {
-    let mut ungrouped = Vec::new();
-    let mut grouped_sections = Vec::new();
-    for (title, rows) in sections.drain(..) {
-        if title.is_none() {
-            ungrouped.extend(rows);
-        } else {
-            grouped_sections.push((title, rows));
-        }
-    }
-    *sections = grouped_sections;
-    ungrouped
-}
-
 fn render_command_sections(
     writer: &mut HelpWriter,
-    schema: &Schema,
+    groups: &[&CommandGroupSpec],
     include_completion: bool,
 ) {
-    let subcommands_spec = find_subcommands(schema);
-    match subcommands_spec {
-        Some(spec) => {
-            let has_named_groups =
-                spec.groups.iter().any(|group| group.heading.is_some());
-            for (index, group) in spec.groups.iter().enumerate() {
-                let mut rows = group_command_rows(group);
-                let is_last = index + 1 == spec.groups.len();
-                if include_completion && !has_named_groups && is_last {
-                    rows.push(completion_help_row());
-                }
-                if rows.is_empty() {
-                    continue;
-                }
-                writer.newline();
-                let heading = group.heading.unwrap_or("Commands");
-                writer.push_heading(&format!("{heading}:"));
-                writer.newline();
-                write_rows(writer, &rows);
-            }
-            if include_completion && has_named_groups {
-                writer.newline();
-                writer.push_heading("Shell integration:");
-                writer.newline();
-                write_rows(writer, &[completion_help_row()]);
-            }
-        }
-        None if include_completion => {
+    if groups.is_empty() {
+        if include_completion {
             writer.newline();
             writer.push_heading("Commands:");
             writer.newline();
             write_rows(writer, &[completion_help_row()]);
         }
-        None => {}
+        return;
+    }
+
+    let has_named_groups =
+        groups.iter().any(|group| group.heading.is_some());
+    for (index, group) in groups.iter().enumerate() {
+        let mut rows = group_command_rows(group);
+        let is_last = index + 1 == groups.len();
+        if include_completion && !has_named_groups && is_last {
+            rows.push(completion_help_row());
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        writer.newline();
+        let heading = group.heading.unwrap_or("Commands");
+        writer.push_heading(&format!("{heading}:"));
+        writer.newline();
+        write_rows(writer, &rows);
+    }
+    if include_completion && has_named_groups {
+        writer.newline();
+        writer.push_heading("Shell integration:");
+        writer.newline();
+        write_rows(writer, &[completion_help_row()]);
     }
 }
 
@@ -316,19 +344,19 @@ fn completion_help_row() -> HelpRow {
     }
 }
 
-fn group_command_rows(group: &CmdGroupSpec) -> Vec<HelpRow> {
+fn group_command_rows(group: &CommandGroupSpec) -> Vec<HelpRow> {
     group
         .commands
         .iter()
-        .map(|cmd| {
-            let mut syntax = cmd.name.to_owned();
-            if let Some(short) = cmd.short {
-                push_fmt(&mut syntax, format_args!(", -{short}"));
+        .map(|command| {
+            let mut syntax = command.name.to_owned();
+            if let Some(short) = command.short {
+                write_formatted(&mut syntax, format_args!(", {short}"));
             }
-            for alias in &cmd.aliases {
-                push_fmt(&mut syntax, format_args!(", {alias}"));
+            for alias in &command.aliases {
+                write_formatted(&mut syntax, format_args!(", {alias}"));
             }
-            let description = cmd
+            let description = command
                 .about
                 .as_deref()
                 .and_then(|text| text.lines().next())
@@ -343,116 +371,128 @@ fn group_command_rows(group: &CmdGroupSpec) -> Vec<HelpRow> {
         .collect()
 }
 
-fn find_subcommands(schema: &Schema) -> Option<&SubcommandsSpec> {
-    match schema {
-        Schema::Subcommands(spec) => Some(spec),
-        Schema::All(items) | Schema::OneOf(items) => {
-            items.iter().find_map(find_subcommands)
-        }
-        Schema::Group { inner, .. } | Schema::Optional(inner) => {
-            find_subcommands(inner)
-        }
-        Schema::Empty
-        | Schema::Flag(_)
-        | Schema::Opt(_)
-        | Schema::Pos(_) => None,
-    }
-}
-
-fn collect_positional_rows(schema: &Schema, rows: &mut Vec<HelpRow>) {
-    match schema {
-        Schema::Pos(spec) if !spec.hidden => {
-            rows.push(positional_row(spec));
-        }
-        Schema::All(items) | Schema::OneOf(items) => {
-            for item in items {
-                collect_positional_rows(item, rows);
-            }
-        }
-        Schema::Group { inner, .. } | Schema::Optional(inner) => {
-            collect_positional_rows(inner, rows);
-        }
-        Schema::Empty
-        | Schema::Flag(_)
-        | Schema::Opt(_)
-        | Schema::Pos(_)
-        | Schema::Subcommands(_) => {}
-    }
-}
-
 fn collect_option_sections(
     schema: &Schema,
     current_group: Option<&'static str>,
-    sections: &mut Vec<(Option<&'static str>, Vec<HelpRow>)>,
+    ungrouped: &mut Vec<HelpRow>,
+    grouped: &mut Vec<OptionSection>,
 ) {
     match schema {
-        Schema::Empty | Schema::Pos(_) | Schema::Subcommands(_) => {}
+        Schema::Empty | Schema::Positional(_) | Schema::Subcommands(_) => {
+        }
         Schema::Flag(spec) => {
             if !spec.hidden {
-                push_section_row(sections, current_group, flag_row(spec));
+                push_option_row(
+                    current_group,
+                    flag_row(spec),
+                    ungrouped,
+                    grouped,
+                );
             }
         }
-        Schema::Opt(spec) => {
-            if !spec.hidden {
-                push_section_row(sections, current_group, opt_row(spec));
+        Schema::Option(spec) => {
+            if !spec.value.hidden {
+                push_option_row(
+                    current_group,
+                    option_row(spec),
+                    ungrouped,
+                    grouped,
+                );
             }
         }
         Schema::All(items) | Schema::OneOf(items) => {
             for item in items {
-                collect_option_sections(item, current_group, sections);
+                collect_option_sections(
+                    item,
+                    current_group,
+                    ungrouped,
+                    grouped,
+                );
             }
         }
         Schema::Group { title, inner } => {
-            collect_option_sections(inner, Some(title), sections);
+            collect_option_sections(
+                inner,
+                Some(title),
+                ungrouped,
+                grouped,
+            );
         }
         Schema::Optional(inner) => {
-            collect_option_sections(inner, current_group, sections);
+            collect_option_sections(
+                inner,
+                current_group,
+                ungrouped,
+                grouped,
+            );
         }
     }
 }
 
-fn push_section_row(
-    sections: &mut Vec<(Option<&'static str>, Vec<HelpRow>)>,
+fn push_option_row(
     title: Option<&'static str>,
     row: HelpRow,
+    ungrouped: &mut Vec<HelpRow>,
+    grouped: &mut Vec<OptionSection>,
 ) {
-    if let Some((_, rows)) =
-        sections.iter_mut().find(|(existing, _)| *existing == title)
+    let Some(heading) = title else {
+        ungrouped.push(row);
+        return;
+    };
+    if let Some(section) = grouped
+        .iter_mut()
+        .find(|existing| existing.heading == heading)
     {
-        rows.push(row);
+        section.rows.push(row);
     } else {
-        sections.push((title, vec![row]));
+        grouped.push(OptionSection {
+            heading,
+            rows: vec![row],
+        });
     }
 }
 
 fn format_named_syntax(
     name: Name,
     visible_aliases: &[&'static str],
-    suffix: Option<(&'static str, bool)>,
+    value_syntax: Option<&ValueSyntax>,
 ) -> String {
-    let mut syntax = match (name.short_char(), name.long_name()) {
-        (Some(short), Some(long)) => format!("-{short}, --{long}"),
-        (Some(short), None) => format!("-{short}"),
-        (None, Some(long)) => format!("    --{long}"),
-        (None, None) => String::new(),
-    };
+    let mut syntax = name.display_help();
     for alias in visible_aliases {
-        push_fmt(&mut syntax, format_args!(", --{alias}"));
+        write_formatted(&mut syntax, format_args!(", --{alias}"));
     }
-    if let Some((metavar, require_equals)) = suffix {
+    if let Some(&ValueSyntax {
+        metavar,
+        require_equals,
+    }) = value_syntax
+    {
         if require_equals {
-            push_fmt(&mut syntax, format_args!("=<{metavar}>"));
+            write_formatted(&mut syntax, format_args!("=<{metavar}>"));
         } else {
-            push_fmt(&mut syntax, format_args!(" <{metavar}>"));
+            write_formatted(&mut syntax, format_args!(" <{metavar}>"));
         }
     }
     syntax
 }
 
+fn push_value_metadata(value: &ValueSpec, metadata: &mut Vec<String>) {
+    if !value.possible_values.is_empty() {
+        metadata.push(format!(
+            "[possible values: {}]",
+            value.possible_values.join(", ")
+        ));
+    }
+    if value.show_default
+        && let Some(default) = &value.default_display
+    {
+        metadata.push(format!("[default: {default}]"));
+    }
+}
+
 fn flag_row(spec: &FlagSpec) -> HelpRow {
     let mut metadata = Vec::new();
     if let Some(flag_env) = spec.env {
-        metadata.push(format!("[env: {}]", flag_env.var_name()));
+        metadata.push(format!("[env: {}]", flag_env.env_var()));
     }
     HelpRow {
         syntax: format_named_syntax(
@@ -465,74 +505,63 @@ fn flag_row(spec: &FlagSpec) -> HelpRow {
     }
 }
 
-fn opt_row(spec: &OptSpec) -> HelpRow {
+fn option_row(spec: &OptionSpec) -> HelpRow {
     let mut metadata = Vec::new();
     if let Some(env_var) = spec.env {
         metadata.push(format!("[env: {env_var}]"));
     }
-    if !spec.possible_values.is_empty() {
-        metadata.push(format!(
-            "[possible values: {}]",
-            spec.possible_values.join(", ")
-        ));
-    }
-    if spec.show_default
-        && let Some(default) = &spec.default_display
-    {
-        metadata.push(format!("[default: {default}]"));
-    }
+    push_value_metadata(&spec.value, &mut metadata);
     HelpRow {
         syntax: format_named_syntax(
             spec.name,
             &spec.visible_aliases,
-            Some((spec.metavar, spec.require_equals)),
+            Some(&ValueSyntax {
+                metavar: spec.value.metavar,
+                require_equals: spec.require_equals,
+            }),
         ),
-        description: spec.help.clone().unwrap_or_default(),
+        description: spec.value.help.clone().unwrap_or_default(),
         metadata,
     }
 }
 
-fn positional_row(spec: &PosSpec) -> HelpRow {
+fn positional_row(spec: &PositionalSpec) -> HelpRow {
     let mut metadata = Vec::new();
-    if !spec.possible_values.is_empty() {
-        metadata.push(format!(
-            "[possible values: {}]",
-            spec.possible_values.join(", ")
-        ));
-    }
-    if spec.show_default
-        && let Some(default) = &spec.default_display
-    {
-        metadata.push(format!("[default: {default}]"));
-    }
+    push_value_metadata(&spec.value, &mut metadata);
     HelpRow {
-        syntax: format_pos_usage(spec, false),
-        description: spec.help.clone().unwrap_or_default(),
+        syntax: format_positional_usage(spec, false),
+        description: spec.value.help.clone().unwrap_or_default(),
         metadata,
     }
 }
 
-fn format_pos_usage(spec: &PosSpec, force_optional: bool) -> String {
+fn format_positional_usage(
+    spec: &PositionalSpec,
+    force_optional: bool,
+) -> String {
     let effective_arity = if force_optional {
-        match spec.arity {
-            Arity::Req | Arity::Opt | Arity::Defaulted => Arity::Opt,
+        match spec.value.arity {
+            Arity::Required | Arity::Optional | Arity::Defaulted => {
+                Arity::Optional
+            }
             Arity::Many | Arity::Many1 => Arity::Many,
         }
     } else {
-        spec.arity
+        spec.value.arity
     };
+    let metavar = spec.value.metavar;
     let base_usage = match effective_arity {
-        Arity::Req => format!("<{}>", spec.metavar),
-        Arity::Opt | Arity::Defaulted => format!("[{}]", spec.metavar),
-        Arity::Many => format!("[{}]...", spec.metavar),
-        Arity::Many1 => format!("<{}>...", spec.metavar),
+        Arity::Required => format!("<{metavar}>"),
+        Arity::Optional | Arity::Defaulted => format!("[{metavar}]"),
+        Arity::Many => format!("[{metavar}]..."),
+        Arity::Many1 => format!("<{metavar}>..."),
     };
     if spec.strict_mode == StrictMode::AfterDashDash {
         match effective_arity {
-            Arity::Opt | Arity::Defaulted | Arity::Many => {
+            Arity::Optional | Arity::Defaulted | Arity::Many => {
                 format!("[-- {}]", base_usage.trim_matches(['[', ']']))
             }
-            Arity::Req | Arity::Many1 => format!("-- {base_usage}"),
+            Arity::Required | Arity::Many1 => format!("-- {base_usage}"),
         }
     } else {
         base_usage
@@ -542,21 +571,23 @@ fn format_pos_usage(spec: &PosSpec, force_optional: bool) -> String {
 fn render_usage(
     schema: &Schema,
     include_completion: bool,
-    global_specs: &NamedSpecs<'_>,
+    subcommand_groups: &[&CommandGroupSpec],
+    globals: &ScopeSpecs<'_>,
 ) -> String {
-    let optional_named_count = count_optional_named(schema)
-        + global_specs
+    let optional_named_count = count_optional_named(schema, false)
+        + globals
             .flags
             .iter()
-            .filter(|flag| !flag.hidden)
+            .filter(|entry| !entry.spec.hidden)
             .count()
-        + global_specs
+        + globals
             .options
             .iter()
-            .filter(|opt| !opt.hidden)
+            .filter(|entry| !entry.spec.value.hidden)
             .count();
-    let has_subcommands =
-        find_subcommands(schema).is_some() || include_completion;
+
+    let schema_has_subcommands = !subcommand_groups.is_empty();
+    let has_subcommands = schema_has_subcommands || include_completion;
     let summarize_optional_options = optional_named_count
         > MAX_INLINE_OPTIONAL_OPTIONS
         || has_subcommands;
@@ -571,30 +602,33 @@ fn render_usage(
         false,
         &mut parts,
     );
-    if has_subcommands && find_subcommands(schema).is_none() {
+    if has_subcommands && !schema_has_subcommands {
         parts.push("<COMMAND>".to_owned());
     }
     parts.join(" ")
 }
 
-fn count_optional_named(schema: &Schema) -> usize {
+fn count_optional_named(schema: &Schema, inside_optional: bool) -> usize {
     match schema {
         Schema::Empty
-        | Schema::Pos(_)
+        | Schema::Positional(_)
         | Schema::Subcommands(_)
         | Schema::OneOf(_) => 0,
-        Schema::Flag(spec) => usize::from(!spec.hidden && !spec.required),
-        Schema::Opt(spec) => usize::from(
-            !spec.hidden
-                && matches!(
-                    spec.arity,
-                    Arity::Opt | Arity::Defaulted | Arity::Many
-                ),
+        Schema::Flag(spec) => usize::from(
+            !spec.hidden && (inside_optional || !spec.required),
         ),
-        Schema::All(items) => items.iter().map(count_optional_named).sum(),
-        Schema::Group { inner, .. } | Schema::Optional(inner) => {
-            count_optional_named(inner)
+        Schema::Option(spec) => usize::from(
+            !spec.value.hidden
+                && (inside_optional || !spec.value.arity.is_required()),
+        ),
+        Schema::All(items) => items
+            .iter()
+            .map(|item| count_optional_named(item, inside_optional))
+            .sum(),
+        Schema::Group { inner, .. } => {
+            count_optional_named(inner, inside_optional)
         }
+        Schema::Optional(inner) => count_optional_named(inner, true),
     }
 }
 
@@ -611,25 +645,28 @@ fn collect_usage_parts(
                 return;
             }
             if spec.required && !inside_optional {
-                parts.push(spec.name.display_primary());
+                parts.push(spec.name.display_short_or_long());
             } else if !summarize_optional_options {
-                parts.push(format!("[{}]", spec.name.display_primary()));
+                parts.push(format!(
+                    "[{}]",
+                    spec.name.display_short_or_long()
+                ));
             } else {
                 // Summarized into [OPTIONS].
             }
         }
-        Schema::Opt(spec) => {
-            if spec.hidden {
+        Schema::Option(spec) => {
+            if spec.value.hidden {
                 return;
             }
             let separator = if spec.require_equals { "=" } else { " " };
             let token = format!(
                 "{}{separator}<{}>",
-                spec.name.display_primary(),
-                spec.metavar
+                spec.name.display_short_or_long(),
+                spec.value.metavar
             );
-            let is_optional = inside_optional
-                || !matches!(spec.arity, Arity::Req | Arity::Many1);
+            let is_optional =
+                inside_optional || !spec.value.arity.is_required();
             if is_optional {
                 if !summarize_optional_options {
                     parts.push(format!("[{token}]"));
@@ -638,9 +675,9 @@ fn collect_usage_parts(
                 parts.push(token);
             }
         }
-        Schema::Pos(spec) => {
-            if !spec.hidden {
-                parts.push(format_pos_usage(spec, inside_optional));
+        Schema::Positional(spec) => {
+            if !spec.value.hidden {
+                parts.push(format_positional_usage(spec, inside_optional));
             }
         }
         Schema::All(items) => {
@@ -663,19 +700,19 @@ fn collect_usage_parts(
                 }
             }
             if branches.len() == 1 {
-                if let Some(single) = branches.into_iter().next() {
+                if let Some(single_branch) = branches.into_iter().next() {
                     if inside_optional {
-                        parts.push(format!("[{single}]"));
+                        parts.push(format!("[{single_branch}]"));
                     } else {
-                        parts.push(single);
+                        parts.push(single_branch);
                     }
                 }
             } else if !branches.is_empty() {
-                let joined = branches.join(" | ");
+                let joined_branches = branches.join(" | ");
                 if inside_optional {
-                    parts.push(format!("[{joined}]"));
+                    parts.push(format!("[{joined_branches}]"));
                 } else {
-                    parts.push(format!("({joined})"));
+                    parts.push(format!("({joined_branches})"));
                 }
             } else {
                 // Empty alternative set produces no usage token.

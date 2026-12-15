@@ -4,27 +4,42 @@ use std::fmt;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use crate::COMPLETION_ABOUT;
+use crate::COMPLETION_COMMAND;
 use crate::Candidate;
+use crate::Choice as _;
 use crate::Name;
+use crate::Shell;
 
-static NEXT_ATOM_ID: AtomicUsize = AtomicUsize::new(1);
-static NEXT_CMD_ID: AtomicUsize = AtomicUsize::new(1);
+pub const COMPLETION_SHELL_METAVAR: &str = "SHELL";
+pub const COMPLETION_APPLET_METAVAR: &str = "APPLET";
+pub const ROOT_SCOPE_DEPTH: usize = 0;
+
+static NEXT_ATOM_ID: AtomicUsize =
+    AtomicUsize::new(AtomId::COMPLETION_APPLET.0 + 1);
+static NEXT_COMMAND_ID: AtomicUsize =
+    AtomicUsize::new(CommandId::COMPLETION.0 + 1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AtomId(pub usize);
 
 impl AtomId {
+    pub const COMPLETION_SHELL: Self = Self(1);
+    pub const COMPLETION_APPLET: Self = Self(2);
+
     pub fn next() -> Self {
         Self(NEXT_ATOM_ID.fetch_add(1, Ordering::Relaxed))
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CmdId(pub usize);
+pub struct CommandId(pub usize);
 
-impl CmdId {
+impl CommandId {
+    pub const COMPLETION: Self = Self(1);
+
     pub fn next() -> Self {
-        Self(NEXT_CMD_ID.fetch_add(1, Ordering::Relaxed))
+        Self(NEXT_COMMAND_ID.fetch_add(1, Ordering::Relaxed))
     }
 }
 
@@ -35,7 +50,7 @@ pub enum FlagEnv {
 }
 
 impl FlagEnv {
-    pub const fn var_name(self) -> &'static str {
+    pub const fn env_var(self) -> &'static str {
         match self {
             Self::BoolValue(name) | Self::Presence(name) => name,
         }
@@ -44,11 +59,21 @@ impl FlagEnv {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arity {
-    Req,
-    Opt,
+    Required,
+    Optional,
     Defaulted,
     Many,
     Many1,
+}
+
+impl Arity {
+    pub const fn is_required(self) -> bool {
+        matches!(self, Self::Required | Self::Many1)
+    }
+
+    pub const fn is_repeatable(self) -> bool {
+        matches!(self, Self::Many | Self::Many1)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,67 +114,134 @@ pub struct FlagSpec {
 }
 
 #[derive(Debug)]
-pub struct OptSpec {
+pub struct ValueSpec {
     pub atom_id: AtomId,
-    pub name: Name,
     pub metavar: &'static str,
+    pub help: Option<String>,
+    pub default_display: Option<String>,
+    pub show_default: bool,
+    pub possible_values: Vec<&'static str>,
+    pub completer: Option<Completer>,
+    pub arity: Arity,
+    pub hidden: bool,
+}
+
+impl ValueSpec {
+    pub fn new(
+        atom_id: AtomId,
+        metavar: &'static str,
+        possible_values: Vec<&'static str>,
+    ) -> Self {
+        Self {
+            atom_id,
+            metavar,
+            help: None,
+            default_display: None,
+            show_default: true,
+            possible_values,
+            completer: None,
+            arity: Arity::Required,
+            hidden: false,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct OptionSpec {
+    pub value: ValueSpec,
+    pub name: Name,
     pub visible_aliases: Vec<&'static str>,
     pub hidden_aliases: Vec<&'static str>,
     pub env: Option<&'static str>,
-    pub help: Option<String>,
-    pub default_display: Option<String>,
-    pub show_default: bool,
-    pub possible_values: Vec<&'static str>,
-    pub completer: Option<Completer>,
-    pub arity: Arity,
     pub require_equals: bool,
     pub global: bool,
-    pub hidden: bool,
 }
 
 #[derive(Debug)]
-pub struct PosSpec {
-    pub atom_id: AtomId,
-    pub metavar: &'static str,
-    pub help: Option<String>,
-    pub default_display: Option<String>,
-    pub show_default: bool,
-    pub possible_values: Vec<&'static str>,
-    pub completer: Option<Completer>,
-    pub arity: Arity,
+pub struct PositionalSpec {
+    pub value: ValueSpec,
     pub strict_mode: StrictMode,
-    pub hidden: bool,
 }
 
 #[derive(Debug)]
-pub struct CmdSpec {
-    pub command_id: CmdId,
+pub struct CommandSpec {
+    pub command_id: CommandId,
     pub name: &'static str,
     pub short: Option<char>,
     pub aliases: Vec<&'static str>,
     pub about: Option<String>,
     pub version: Option<&'static str>,
     pub help_if_empty: bool,
+    pub multicall: bool,
+    pub has_completion: bool,
     pub schema: Schema,
 }
 
+impl CommandSpec {
+    pub fn builtin_completion_spec(&self) -> Option<Self> {
+        if !self.has_completion {
+            return None;
+        }
+        let mut shell_spec = ValueSpec::new(
+            AtomId::COMPLETION_SHELL,
+            COMPLETION_SHELL_METAVAR,
+            Shell::VARIANTS.iter().map(|&(label, _)| label).collect(),
+        );
+        shell_spec.help =
+            Some("Target shell: bash, zsh, fish, elvish".to_owned());
+        let shell_positional = Schema::Positional(PositionalSpec {
+            value: shell_spec,
+            strict_mode: StrictMode::Any,
+        });
+        let schema = if self.schema.top_commands().is_empty() {
+            shell_positional
+        } else {
+            let mut applet_spec = ValueSpec::new(
+                AtomId::COMPLETION_APPLET,
+                COMPLETION_APPLET_METAVAR,
+                Vec::new(),
+            );
+            applet_spec.help =
+                Some("Subcommand name (omit for all)".to_owned());
+            applet_spec.arity = Arity::Optional;
+            let applet_positional = Schema::Positional(PositionalSpec {
+                value: applet_spec,
+                strict_mode: StrictMode::Any,
+            });
+            Schema::All(vec![shell_positional, applet_positional])
+        };
+        Some(Self {
+            command_id: CommandId::COMPLETION,
+            name: COMPLETION_COMMAND,
+            short: None,
+            aliases: Vec::new(),
+            about: Some(COMPLETION_ABOUT.to_owned()),
+            version: None,
+            help_if_empty: false,
+            multicall: false,
+            has_completion: false,
+            schema,
+        })
+    }
+}
+
 #[derive(Debug)]
-pub struct CmdGroupSpec {
+pub struct CommandGroupSpec {
     pub heading: Option<&'static str>,
-    pub commands: Vec<CmdSpec>,
+    pub commands: Vec<CommandSpec>,
 }
 
 #[derive(Debug)]
 pub struct SubcommandsSpec {
-    pub groups: Vec<CmdGroupSpec>,
+    pub groups: Vec<CommandGroupSpec>,
 }
 
 #[derive(Debug)]
 pub enum Schema {
     Empty,
     Flag(FlagSpec),
-    Opt(OptSpec),
-    Pos(PosSpec),
+    Option(OptionSpec),
+    Positional(PositionalSpec),
     All(Vec<Self>),
     OneOf(Vec<Self>),
     Subcommands(SubcommandsSpec),
@@ -164,13 +256,13 @@ impl Schema {
     pub fn visit_leaves(
         &self,
         on_atom: &mut impl FnMut(AtomId) -> bool,
-        on_command: &mut impl FnMut(CmdId) -> bool,
+        on_command: &mut impl FnMut(CommandId) -> bool,
     ) -> bool {
         match self {
             Self::Empty => false,
             Self::Flag(spec) => on_atom(spec.atom_id),
-            Self::Opt(spec) => on_atom(spec.atom_id),
-            Self::Pos(spec) => on_atom(spec.atom_id),
+            Self::Option(spec) => on_atom(spec.value.atom_id),
+            Self::Positional(spec) => on_atom(spec.value.atom_id),
             Self::All(items) | Self::OneOf(items) => items
                 .iter()
                 .any(|item| item.visit_leaves(on_atom, on_command)),
@@ -185,60 +277,296 @@ impl Schema {
             }
         }
     }
+
+    pub fn any_matched(&self, matches: &RawMatches) -> bool {
+        self.visit_leaves(
+            &mut |atom_id| matches.atom_matched(atom_id),
+            &mut |command_id| matches.command_matched(command_id),
+        )
+    }
+
+    pub fn top_commands(&self) -> Vec<&CommandSpec> {
+        let mut groups = Vec::new();
+        self.collect_subcommand_groups(&mut groups);
+        groups
+            .into_iter()
+            .flat_map(|group| group.commands.iter())
+            .collect()
+    }
+
+    pub fn collect_subcommand_groups<'schema>(
+        &'schema self,
+        groups: &mut Vec<&'schema CommandGroupSpec>,
+    ) {
+        match self {
+            Self::Subcommands(spec) => {
+                groups.extend(spec.groups.iter());
+            }
+            Self::All(items) | Self::OneOf(items) => {
+                for item in items {
+                    item.collect_subcommand_groups(groups);
+                }
+            }
+            Self::Group { inner, .. } | Self::Optional(inner) => {
+                inner.collect_subcommand_groups(groups);
+            }
+            Self::Empty
+            | Self::Flag(_)
+            | Self::Option(_)
+            | Self::Positional(_) => {}
+        }
+    }
+
+    pub fn has_positionals(&self) -> bool {
+        match self {
+            Self::Positional(_) => true,
+            Self::All(items) | Self::OneOf(items) => {
+                items.iter().any(Self::has_positionals)
+            }
+            Self::Group { inner, .. } | Self::Optional(inner) => {
+                inner.has_positionals()
+            }
+            Self::Empty
+            | Self::Flag(_)
+            | Self::Option(_)
+            | Self::Subcommands(_) => false,
+        }
+    }
+
+    pub fn collect_positional_specs<'schema>(
+        &'schema self,
+        specs: &mut Vec<&'schema PositionalSpec>,
+    ) {
+        match self {
+            Self::Positional(spec) => specs.push(spec),
+            Self::All(items) | Self::OneOf(items) => {
+                for item in items {
+                    item.collect_positional_specs(specs);
+                }
+            }
+            Self::Group { inner, .. } | Self::Optional(inner) => {
+                inner.collect_positional_specs(specs);
+            }
+            Self::Empty
+            | Self::Flag(_)
+            | Self::Option(_)
+            | Self::Subcommands(_) => {}
+        }
+    }
+
+    pub fn can_match_empty(&self) -> bool {
+        match self {
+            Self::Empty | Self::Optional(_) => true,
+            Self::Flag(spec) => !spec.required,
+            Self::Option(spec) => !spec.value.arity.is_required(),
+            Self::Positional(spec) => !spec.value.arity.is_required(),
+            Self::All(items) => items.iter().all(Self::can_match_empty),
+            Self::OneOf(items) => items.iter().any(Self::can_match_empty),
+            Self::Group { inner, .. } => inner.can_match_empty(),
+            Self::Subcommands(_) => false,
+        }
+    }
+
+    pub fn describe_branch(&self) -> String {
+        match self {
+            Self::Flag(spec) => {
+                format!("`{}`", spec.name.display_long_or_short())
+            }
+            Self::Option(spec) => {
+                format!("`{}`", spec.name.display_long_or_short())
+            }
+            Self::Positional(spec) => {
+                format!("`<{}>`", spec.value.metavar)
+            }
+            Self::Group { inner, .. } | Self::Optional(inner) => {
+                inner.describe_branch()
+            }
+            Self::All(items) => items
+                .first()
+                .map_or_else(|| "group".to_owned(), Self::describe_branch),
+            Self::OneOf(items) => items
+                .iter()
+                .map(Self::describe_branch)
+                .collect::<Vec<_>>()
+                .join(" | "),
+            Self::Subcommands(_) => "subcommand".to_owned(),
+            Self::Empty => "default".to_owned(),
+        }
+    }
 }
+
+pub struct Scoped<'command, T> {
+    pub spec: &'command T,
+    pub owner_depth: usize,
+}
+
+impl<T> Clone for Scoped<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Scoped<'_, T> {}
 
 #[derive(Default, Clone)]
-pub struct NamedSpecs<'cmd> {
-    pub flags: Vec<&'cmd FlagSpec>,
-    pub options: Vec<&'cmd OptSpec>,
+pub struct ScopeSpecs<'command> {
+    pub flags: Vec<Scoped<'command, FlagSpec>>,
+    pub options: Vec<Scoped<'command, OptionSpec>>,
+    pub commands: Vec<&'command CommandSpec>,
 }
 
-impl<'cmd> NamedSpecs<'cmd> {
-    pub fn collect_global_specs(&mut self, schema: &'cmd Schema) {
+impl<'command> ScopeSpecs<'command> {
+    pub fn for_scope(
+        current: &'command CommandSpec,
+        current_depth: usize,
+        ancestors: impl IntoIterator<Item = &'command CommandSpec>,
+        completion_spec: Option<&'command CommandSpec>,
+    ) -> Self {
+        let mut specs = Self::default();
+        specs.collect_flags_and_options(
+            &current.schema,
+            current_depth,
+            false,
+        );
+        specs.commands = current.schema.top_commands();
+        if current_depth == ROOT_SCOPE_DEPTH
+            && let Some(completion) = completion_spec
+        {
+            specs.commands.push(completion);
+        }
+        for (depth, ancestor) in ancestors.into_iter().enumerate() {
+            specs.collect_flags_and_options(&ancestor.schema, depth, true);
+        }
+        specs
+    }
+
+    pub fn globals_from(
+        ancestors: impl IntoIterator<Item = &'command CommandSpec>,
+    ) -> Self {
+        let mut specs = Self::default();
+        for (depth, ancestor) in ancestors.into_iter().enumerate() {
+            specs.collect_flags_and_options(&ancestor.schema, depth, true);
+        }
+        specs
+    }
+
+    pub fn for_local(schema: &'command Schema) -> Self {
+        let mut specs = Self::default();
+        specs.collect_flags_and_options(schema, ROOT_SCOPE_DEPTH, false);
+        specs
+    }
+
+    fn collect_flags_and_options(
+        &mut self,
+        schema: &'command Schema,
+        owner_depth: usize,
+        global_only: bool,
+    ) {
         match schema {
-            Schema::Flag(spec) if spec.global => self.flags.push(spec),
-            Schema::Opt(spec) if spec.global => self.options.push(spec),
+            Schema::Flag(spec) if !global_only || spec.global => {
+                self.flags.push(Scoped { spec, owner_depth });
+            }
+            Schema::Option(spec) if !global_only || spec.global => {
+                self.options.push(Scoped { spec, owner_depth });
+            }
             Schema::All(items) | Schema::OneOf(items) => {
                 for item in items {
-                    self.collect_global_specs(item);
+                    self.collect_flags_and_options(
+                        item,
+                        owner_depth,
+                        global_only,
+                    );
                 }
             }
             Schema::Group { inner, .. } | Schema::Optional(inner) => {
-                self.collect_global_specs(inner);
+                self.collect_flags_and_options(
+                    inner,
+                    owner_depth,
+                    global_only,
+                );
             }
             Schema::Empty
             | Schema::Flag(_)
-            | Schema::Opt(_)
-            | Schema::Pos(_)
+            | Schema::Option(_)
+            | Schema::Positional(_)
             | Schema::Subcommands(_) => {}
         }
     }
 
-    pub fn collect_local_specs(&mut self, schema: &'cmd Schema) {
-        match schema {
-            Schema::Flag(spec) => self.flags.push(spec),
-            Schema::Opt(spec) => self.options.push(spec),
-            Schema::All(items) | Schema::OneOf(items) => {
-                for item in items {
-                    self.collect_local_specs(item);
-                }
-            }
-            Schema::Group { inner, .. } | Schema::Optional(inner) => {
-                self.collect_local_specs(inner);
-            }
-            Schema::Empty | Schema::Pos(_) | Schema::Subcommands(_) => {}
-        }
-    }
-
-    pub fn has_short(&self, short: char) -> bool {
+    pub fn has_short(&self, short_char: char) -> bool {
         self.flags
             .iter()
-            .any(|spec| spec.name.short_char() == Some(short))
-            || self
-                .options
-                .iter()
-                .any(|spec| spec.name.short_char() == Some(short))
+            .any(|entry| entry.spec.name.short_char() == Some(short_char))
+            || self.options.iter().any(|entry| {
+                entry.spec.name.short_char() == Some(short_char)
+            })
     }
+
+    pub fn find_option_long(
+        &self,
+        long_name: &str,
+    ) -> Option<Scoped<'command, OptionSpec>> {
+        self.options
+            .iter()
+            .copied()
+            .find(|entry| option_matches_long(entry.spec, long_name))
+    }
+
+    pub fn find_flag_long(
+        &self,
+        long_name: &str,
+    ) -> Option<Scoped<'command, FlagSpec>> {
+        self.flags
+            .iter()
+            .copied()
+            .find(|entry| flag_matches_long(entry.spec, long_name))
+    }
+
+    pub fn find_option_short(
+        &self,
+        short_char: char,
+    ) -> Option<Scoped<'command, OptionSpec>> {
+        self.options
+            .iter()
+            .copied()
+            .find(|entry| entry.spec.name.short_char() == Some(short_char))
+    }
+
+    pub fn find_flag_short(
+        &self,
+        short_char: char,
+    ) -> Option<Scoped<'command, FlagSpec>> {
+        self.flags
+            .iter()
+            .copied()
+            .find(|entry| entry.spec.name.short_char() == Some(short_char))
+    }
+
+    pub fn find_command(
+        &self,
+        word: &str,
+    ) -> Option<&'command CommandSpec> {
+        self.commands.iter().copied().find(|command| {
+            command.name == word
+                || command.short.is_some_and(|short_char| {
+                    word.len() == short_char.len_utf8()
+                        && word.starts_with(short_char)
+                })
+                || command.aliases.contains(&word)
+        })
+    }
+}
+
+fn option_matches_long(option: &OptionSpec, long_name: &str) -> bool {
+    option.name.long_name() == Some(long_name)
+        || option.visible_aliases.contains(&long_name)
+        || option.hidden_aliases.contains(&long_name)
+}
+
+fn flag_matches_long(flag: &FlagSpec, long_name: &str) -> bool {
+    flag.name.long_name() == Some(long_name)
+        || flag.visible_aliases.contains(&long_name)
+        || flag.hidden_aliases.contains(&long_name)
 }
 
 #[derive(Debug, Clone)]
@@ -251,7 +579,7 @@ pub struct MatchedValue {
 pub struct RawMatches {
     pub flags: BTreeMap<AtomId, usize>,
     pub values: BTreeMap<AtomId, Vec<MatchedValue>>,
-    pub subcommand: Option<(CmdId, Box<Self>)>,
+    pub subcommand: Option<(CommandId, Box<Self>)>,
 }
 
 impl RawMatches {
@@ -267,19 +595,12 @@ impl RawMatches {
         self.flag_count(atom_id) > 0 || !self.values_of(atom_id).is_empty()
     }
 
-    pub fn command_matched(&self, command_id: CmdId) -> bool {
+    pub fn command_matched(&self, command_id: CommandId) -> bool {
         self.subcommand
             .as_ref()
             .is_some_and(|(matched_command_id, _)| {
                 *matched_command_id == command_id
             })
-    }
-
-    pub fn any_matched(&self, schema: &Schema) -> bool {
-        schema.visit_leaves(
-            &mut |atom_id| self.atom_matched(atom_id),
-            &mut |command_id| self.command_matched(command_id),
-        )
     }
 }
 
@@ -306,11 +627,5 @@ impl DecodeErrors {
     pub fn merge(mut self, other: Self) -> Self {
         self.0.extend(other.0);
         self
-    }
-}
-
-pub fn push_fmt(buffer: &mut String, args: fmt::Arguments<'_>) {
-    if fmt::write(buffer, args).is_err() {
-        // String::write_fmt is infallible.
     }
 }

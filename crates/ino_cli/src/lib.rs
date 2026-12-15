@@ -36,22 +36,25 @@ use ino_color::HasColors as _;
 use ino_color::fg;
 use ino_color::style;
 
+use crate::engine::ParseOutcome;
+use crate::help::RenderedHelp;
 use crate::schema::Arity;
 use crate::schema::AtomId;
-use crate::schema::CmdGroupSpec;
-use crate::schema::CmdId;
-use crate::schema::CmdSpec;
+use crate::schema::CommandGroupSpec;
+use crate::schema::CommandId;
+use crate::schema::CommandSpec;
 use crate::schema::Completer;
 use crate::schema::DecodeErrors;
 use crate::schema::FlagEnv;
 use crate::schema::FlagSpec;
 use crate::schema::MatchedValue;
-use crate::schema::OptSpec;
-use crate::schema::PosSpec;
+use crate::schema::OptionSpec;
+use crate::schema::PositionalSpec;
 use crate::schema::RawMatches;
 use crate::schema::Schema;
 use crate::schema::StrictMode;
 use crate::schema::SubcommandsSpec;
+use crate::schema::ValueSpec;
 
 /// Typed value parsed from an option, positional argument, or environment variable.
 pub trait Value: Sized + 'static {
@@ -103,6 +106,190 @@ where
 
     fn possible_values() -> Vec<&'static str> {
         Self::VARIANTS.iter().map(|&(label, _)| label).collect()
+    }
+}
+
+pub(crate) const COMPLETION_COMMAND: &str = "completion";
+pub(crate) const COMPLETION_ABOUT: &str =
+    "Generate shell completion scripts";
+pub(crate) const COMPLETION_ENV_VAR: &str = "_INO_CLI_COMPLETE";
+pub(crate) const HELP_SHORT: char = 'h';
+pub(crate) const HELP_LONG: &str = "help";
+pub(crate) const HELP_FLAG: &str = "--help";
+pub(crate) const HELP_DESCRIPTION: &str = "Print help";
+pub(crate) const VERSION_SHORT: char = 'V';
+pub(crate) const VERSION_LONG: &str = "version";
+pub(crate) const VERSION_FLAG: &str = "--version";
+pub(crate) const VERSION_DESCRIPTION: &str = "Print version";
+
+/// Supported shells for completion script generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+    Elvish,
+}
+
+impl Shell {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bash => "bash",
+            Self::Zsh => "zsh",
+            Self::Fish => "fish",
+            Self::Elvish => "elvish",
+        }
+    }
+}
+
+impl fmt::Display for Shell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Choice for Shell {
+    const VARIANTS: &'static [(&'static str, Self)] = &[
+        ("bash", Self::Bash),
+        ("zsh", Self::Zsh),
+        ("fish", Self::Fish),
+        ("elvish", Self::Elvish),
+    ];
+}
+
+/// Shell completion candidate returned by `.complete(...)` callbacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub value: String,
+    pub description: Option<String>,
+}
+
+impl Candidate {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            description: None,
+        }
+    }
+
+    pub fn with_description(
+        value: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        Self {
+            value: value.into(),
+            description: Some(description.into()),
+        }
+    }
+}
+
+impl From<String> for Candidate {
+    fn from(value: String) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<&str> for Candidate {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<(String, Option<String>)> for Candidate {
+    fn from((value, description): (String, Option<String>)) -> Self {
+        Self { value, description }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NameKind {
+    Short(char),
+    Long(&'static str),
+    Both(char, &'static str),
+}
+
+/// Short (`-f`) and/or long (`--flag`) identifier for an option or flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Name(NameKind);
+
+impl Name {
+    pub(crate) const fn short_char(self) -> Option<char> {
+        match self.0 {
+            NameKind::Short(short) | NameKind::Both(short, _) => {
+                Some(short)
+            }
+            NameKind::Long(_) => None,
+        }
+    }
+
+    pub(crate) const fn long_name(self) -> Option<&'static str> {
+        match self.0 {
+            NameKind::Long(long) | NameKind::Both(_, long) => Some(long),
+            NameKind::Short(_) => None,
+        }
+    }
+
+    pub(crate) fn display_short_or_long(self) -> String {
+        match self.0 {
+            NameKind::Short(short) | NameKind::Both(short, _) => {
+                format!("-{short}")
+            }
+            NameKind::Long(long) => format!("--{long}"),
+        }
+    }
+
+    pub(crate) fn display_long_or_short(self) -> String {
+        match self.0 {
+            NameKind::Long(long) | NameKind::Both(_, long) => {
+                format!("--{long}")
+            }
+            NameKind::Short(short) => format!("-{short}"),
+        }
+    }
+
+    pub(crate) fn display_help(self) -> String {
+        const SHORT_OPTION_COLUMN_PADDING: &str = "    ";
+        match self.0 {
+            NameKind::Both(short, long) => format!("-{short}, --{long}"),
+            NameKind::Short(short) => format!("-{short}"),
+            NameKind::Long(long) => {
+                format!("{SHORT_OPTION_COLUMN_PADDING}--{long}")
+            }
+        }
+    }
+}
+
+impl From<char> for Name {
+    fn from(short: char) -> Self {
+        debug_assert!(
+            short != '-',
+            "short flag name must omit leading '-'"
+        );
+        Self(NameKind::Short(short))
+    }
+}
+
+impl From<&'static str> for Name {
+    fn from(long: &'static str) -> Self {
+        debug_assert!(
+            !long.is_empty() && !long.starts_with('-'),
+            "long flag name must be non-empty and omit leading '-'"
+        );
+        Self(NameKind::Long(long))
+    }
+}
+
+impl From<(char, &'static str)> for Name {
+    fn from((short, long): (char, &'static str)) -> Self {
+        debug_assert!(
+            short != '-',
+            "short flag name must omit leading '-'"
+        );
+        debug_assert!(
+            !long.is_empty() && !long.starts_with('-'),
+            "long flag name must be non-empty and omit leading '-'"
+        );
+        Self(NameKind::Both(short, long))
     }
 }
 
@@ -192,190 +379,6 @@ impl_from_str_value!(
     SocketAddr,
 );
 
-/// Supported shells for completion script generation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shell {
-    Bash,
-    Zsh,
-    Fish,
-    Elvish,
-}
-
-impl Shell {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Bash => "bash",
-            Self::Zsh => "zsh",
-            Self::Fish => "fish",
-            Self::Elvish => "elvish",
-        }
-    }
-}
-
-impl fmt::Display for Shell {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl Choice for Shell {
-    const VARIANTS: &'static [(&'static str, Self)] = &[
-        ("bash", Self::Bash),
-        ("zsh", Self::Zsh),
-        ("fish", Self::Fish),
-        ("elvish", Self::Elvish),
-    ];
-}
-
-pub(crate) const COMPLETION_COMMAND: &str = "completion";
-pub(crate) const COMPLETION_ABOUT: &str =
-    "Generate shell completion scripts";
-pub(crate) const HELP_SHORT: char = 'h';
-pub(crate) const HELP_LONG: &str = "help";
-pub(crate) const HELP_FLAG: &str = "--help";
-pub(crate) const VERSION_SHORT: char = 'V';
-pub(crate) const VERSION_LONG: &str = "version";
-pub(crate) const VERSION_FLAG: &str = "--version";
-pub(crate) const ANSI_RESET: &str = "\x1b[0m";
-
-pub(crate) fn completion_command(
-    has_subcommands: bool,
-) -> Cmd<(Shell, Option<String>)> {
-    let shell = pos::<Shell>("SHELL")
-        .help("Target shell: bash, zsh, fish, elvish");
-    let parser = if has_subcommands {
-        let applet = pos::<String>("APPLET")
-            .help("Subcommand name (omit for all)")
-            .optional();
-        zip(shell, applet)
-    } else {
-        shell.map(|shell| (shell, None))
-    };
-    Cmd::new(COMPLETION_COMMAND)
-        .about(COMPLETION_ABOUT)
-        .parser(parser)
-}
-
-/// Shell completion candidate returned by `.complete(...)` callbacks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Candidate {
-    pub value: String,
-    pub description: Option<String>,
-}
-
-impl Candidate {
-    pub fn new(value: impl Into<String>) -> Self {
-        Self {
-            value: value.into(),
-            description: None,
-        }
-    }
-
-    pub fn with_description(
-        value: impl Into<String>,
-        description: impl Into<String>,
-    ) -> Self {
-        Self {
-            value: value.into(),
-            description: Some(description.into()),
-        }
-    }
-}
-
-impl From<String> for Candidate {
-    fn from(value: String) -> Self {
-        Self::new(value)
-    }
-}
-
-impl From<&str> for Candidate {
-    fn from(value: &str) -> Self {
-        Self::new(value)
-    }
-}
-
-impl From<(String, Option<String>)> for Candidate {
-    fn from((value, description): (String, Option<String>)) -> Self {
-        Self { value, description }
-    }
-}
-
-/// Short (`-f`) and/or long (`--flag`) identifier for an option or flag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Name {
-    short: Option<char>,
-    long: Option<&'static str>,
-}
-
-impl Name {
-    pub(crate) const fn short_char(self) -> Option<char> {
-        self.short
-    }
-
-    pub(crate) const fn long_name(self) -> Option<&'static str> {
-        self.long
-    }
-
-    pub(crate) fn display_primary(self) -> String {
-        match (self.short, self.long) {
-            (Some(short), _) => format!("-{short}"),
-            (None, Some(long)) => format!("--{long}"),
-            (None, None) => String::new(),
-        }
-    }
-
-    pub(crate) fn display_long_or_short(self) -> String {
-        match (self.long, self.short) {
-            (Some(long), _) => format!("--{long}"),
-            (None, Some(short)) => format!("-{short}"),
-            (None, None) => String::new(),
-        }
-    }
-}
-
-impl From<char> for Name {
-    fn from(short: char) -> Self {
-        debug_assert!(
-            short != '-',
-            "short flag name must omit leading '-'"
-        );
-        Self {
-            short: Some(short),
-            long: None,
-        }
-    }
-}
-
-impl From<&'static str> for Name {
-    fn from(long: &'static str) -> Self {
-        debug_assert!(
-            !long.is_empty() && !long.starts_with('-'),
-            "long flag name must be non-empty and omit leading '-'"
-        );
-        Self {
-            short: None,
-            long: Some(long),
-        }
-    }
-}
-
-impl From<(char, &'static str)> for Name {
-    fn from((short, long): (char, &'static str)) -> Self {
-        debug_assert!(
-            short != '-',
-            "short flag name must omit leading '-'"
-        );
-        debug_assert!(
-            !long.is_empty() && !long.starts_with('-'),
-            "long flag name must be non-empty and omit leading '-'"
-        );
-        Self {
-            short: Some(short),
-            long: Some(long),
-        }
-    }
-}
-
 /// Name and optional short alias for a [`Cmd`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CmdName {
@@ -454,10 +457,6 @@ where
         }
     }
 
-    pub(crate) fn into_parts(self) -> (Schema, DecodeFunction<T>) {
-        (self.schema, self.decode)
-    }
-
     /// Transform the parsed value infallibly.
     pub fn map<U>(self, mapper: impl Fn(T) -> U + 'static) -> Parser<U>
     where
@@ -528,7 +527,7 @@ impl<T> IntoParser<T> for Parser<T> {
 
 struct MatchSet {
     atoms: Vec<AtomId>,
-    commands: Vec<CmdId>,
+    commands: Vec<CommandId>,
 }
 
 impl MatchSet {
@@ -666,7 +665,7 @@ impl Flag<bool, Defaulted> {
         V: Clone + 'static,
     {
         let atom_id = self.spec.atom_id;
-        let label = self.spec.name.display_primary();
+        let label = self.spec.name.display_long_or_short();
         self.spec.required = true;
         Flag {
             spec: self.spec,
@@ -723,21 +722,7 @@ where
     }
 }
 
-fn decode_required_value<T>(
-    atom_id: AtomId,
-    label: &str,
-    matches: &RawMatches,
-) -> Result<T, DecodeErrors>
-where
-    T: Value,
-{
-    let Some(matched_value) = matches.values_of(atom_id).last() else {
-        return Err(DecodeErrors::single(format!("missing {label}")));
-    };
-    parse_matched_value(matched_value, label)
-}
-
-fn decode_optional_value<T>(
+fn decode_last_value<T>(
     atom_id: AtomId,
     label: &str,
     matches: &RawMatches,
@@ -749,36 +734,6 @@ where
         return Ok(None);
     };
     parse_matched_value(matched_value, label).map(Some)
-}
-
-fn decode_default_value<T>(
-    atom_id: AtomId,
-    label: &str,
-    default: &T,
-    matches: &RawMatches,
-) -> Result<T, DecodeErrors>
-where
-    T: Value + Clone,
-{
-    let Some(matched_value) = matches.values_of(atom_id).last() else {
-        return Ok(default.clone());
-    };
-    parse_matched_value(matched_value, label)
-}
-
-fn decode_default_with<T>(
-    atom_id: AtomId,
-    label: &str,
-    fallback: &dyn Fn() -> T,
-    matches: &RawMatches,
-) -> Result<T, DecodeErrors>
-where
-    T: Value,
-{
-    let Some(matched_value) = matches.values_of(atom_id).last() else {
-        return Ok(fallback());
-    };
-    parse_matched_value(matched_value, label)
 }
 
 fn decode_many_values<T>(
@@ -804,23 +759,6 @@ where
     }
 }
 
-fn decode_many1_values<T>(
-    atom_id: AtomId,
-    label: &str,
-    matches: &RawMatches,
-) -> Result<Vec<T>, DecodeErrors>
-where
-    T: Value,
-{
-    let matched_values = matches.values_of(atom_id);
-    if matched_values.is_empty() {
-        return Err(DecodeErrors::single(format!(
-            "expected at least one {label}"
-        )));
-    }
-    decode_many_values(atom_id, label, matches)
-}
-
 fn parse_matched_value<T>(
     matched_value: &MatchedValue,
     label: &str,
@@ -840,9 +778,95 @@ where
     })
 }
 
+fn decode_default<T>(
+    atom_id: AtomId,
+    label: String,
+    value: T,
+) -> DecodeFunction<T>
+where
+    T: Value + Clone,
+{
+    Box::new(move |matches| {
+        Ok(decode_last_value(atom_id, &label, matches)?
+            .unwrap_or_else(|| value.clone()))
+    })
+}
+
+fn decode_default_with<T>(
+    atom_id: AtomId,
+    label: String,
+    fallback: impl Fn() -> T + 'static,
+) -> DecodeFunction<T>
+where
+    T: Value,
+{
+    Box::new(move |matches| {
+        Ok(decode_last_value(atom_id, &label, matches)?
+            .unwrap_or_else(&fallback))
+    })
+}
+
+fn decode_optional<T>(
+    atom_id: AtomId,
+    label: String,
+) -> DecodeFunction<Option<T>>
+where
+    T: Value,
+{
+    Box::new(move |matches| decode_last_value(atom_id, &label, matches))
+}
+
+fn decode_many<T>(atom_id: AtomId, label: String) -> DecodeFunction<Vec<T>>
+where
+    T: Value,
+{
+    Box::new(move |matches| decode_many_values(atom_id, &label, matches))
+}
+
+fn decode_many1<T>(
+    atom_id: AtomId,
+    label: String,
+) -> DecodeFunction<Vec<T>>
+where
+    T: Value,
+{
+    Box::new(move |matches| {
+        if matches.values_of(atom_id).is_empty() {
+            return Err(DecodeErrors::single(format!(
+                "expected at least one {label}"
+            )));
+        }
+        decode_many_values(atom_id, &label, matches)
+    })
+}
+
+fn decode_many1_optional<T>(
+    atom_id: AtomId,
+    label: String,
+) -> DecodeFunction<Option<Vec<T>>>
+where
+    T: Value,
+{
+    Box::new(move |matches| {
+        if matches.values_of(atom_id).is_empty() {
+            Ok(None)
+        } else {
+            decode_many_values(atom_id, &label, matches).map(Some)
+        }
+    })
+}
+
+fn option_label(name: Name) -> String {
+    format!("`{}`", name.display_long_or_short())
+}
+
+fn positional_label(metavar: &'static str) -> String {
+    format!("<{metavar}>")
+}
+
 /// Named option taking a value (`--mode <MODE>`, `-o <PATH>`).
 pub struct Opt<T, A = Req> {
-    spec: OptSpec,
+    spec: OptionSpec,
     decode: DecodeFunction<T>,
     marker: PhantomData<A>,
 }
@@ -854,37 +878,52 @@ where
 {
     let atom_id = AtomId::next();
     let name = name.into();
-    let label = format!("`{}`", name.display_long_or_short());
-    let spec = OptSpec {
-        atom_id,
+    let label = option_label(name);
+    let spec = OptionSpec {
+        value: ValueSpec::new(atom_id, metavar, T::possible_values()),
         name,
-        metavar,
         visible_aliases: Vec::new(),
         hidden_aliases: Vec::new(),
         env: None,
-        help: None,
-        default_display: None,
-        show_default: true,
-        possible_values: T::possible_values(),
-        completer: None,
-        arity: Arity::Req,
         require_equals: false,
         global: false,
-        hidden: false,
     };
     Opt {
         spec,
         decode: Box::new(move |matches| {
-            decode_required_value(atom_id, &label, matches)
+            decode_last_value(atom_id, &label, matches)?.ok_or_else(|| {
+                DecodeErrors::single(format!(
+                    "missing required option {label}"
+                ))
+            })
         }),
         marker: PhantomData,
     }
 }
 
 impl<T, A> Opt<T, A> {
+    fn with_arity<U, NextArity>(
+        mut self,
+        arity: Arity,
+        default_display: Option<String>,
+        build_decode: impl FnOnce(AtomId, String) -> DecodeFunction<U>,
+    ) -> Opt<U, NextArity> {
+        let atom_id = self.spec.value.atom_id;
+        let label = option_label(self.spec.name);
+        self.spec.value.arity = arity;
+        if let Some(display) = default_display {
+            self.spec.value.default_display = Some(display);
+        }
+        Opt {
+            spec: self.spec,
+            decode: build_decode(atom_id, label),
+            marker: PhantomData,
+        }
+    }
+
     #[must_use]
     pub fn help(mut self, text: impl Into<String>) -> Self {
-        self.spec.help = Some(text.into());
+        self.spec.value.help = Some(text.into());
         self
     }
 
@@ -924,7 +963,7 @@ impl<T, A> Opt<T, A> {
     /// Hide this option from `--help` and completions.
     #[must_use]
     pub fn hide(mut self) -> Self {
-        self.spec.hidden = true;
+        self.spec.value.hidden = true;
         self
     }
 
@@ -938,7 +977,7 @@ impl<T, A> Opt<T, A> {
     /// Omit `[default: ...]` from `--help`.
     #[must_use]
     pub fn hide_default(mut self) -> Self {
-        self.spec.show_default = false;
+        self.spec.value.show_default = false;
         self
     }
 
@@ -951,9 +990,10 @@ impl<T, A> Opt<T, A> {
     where
         C: Into<Candidate>,
     {
-        self.spec.completer = Some(Completer(Box::new(move |prefix| {
-            callback(prefix).into_iter().map(Into::into).collect()
-        })));
+        self.spec.value.completer =
+            Some(Completer(Box::new(move |prefix| {
+                callback(prefix).into_iter().map(Into::into).collect()
+            })));
         self
     }
 }
@@ -962,81 +1002,35 @@ impl<T> Opt<T, Req>
 where
     T: Value,
 {
-    pub fn default(mut self, value: T) -> Opt<T, Defaulted>
+    pub fn default(self, value: T) -> Opt<T, Defaulted>
     where
         T: Clone,
     {
-        let atom_id = self.spec.atom_id;
-        let label =
-            format!("`{}`", self.spec.name.display_long_or_short());
-        self.spec.arity = Arity::Defaulted;
-        self.spec.default_display = value.default_text();
-        Opt {
-            spec: self.spec,
-            decode: Box::new(move |matches| {
-                decode_default_value(atom_id, &label, &value, matches)
-            }),
-            marker: PhantomData,
-        }
+        let display = value.default_text();
+        self.with_arity(Arity::Defaulted, display, |atom_id, label| {
+            decode_default(atom_id, label, value)
+        })
     }
 
     pub fn default_with(
-        mut self,
+        self,
         fallback: impl Fn() -> T + 'static,
     ) -> Opt<T, Defaulted> {
-        let atom_id = self.spec.atom_id;
-        let label =
-            format!("`{}`", self.spec.name.display_long_or_short());
-        self.spec.arity = Arity::Defaulted;
-        Opt {
-            spec: self.spec,
-            decode: Box::new(move |matches| {
-                decode_default_with(atom_id, &label, &fallback, matches)
-            }),
-            marker: PhantomData,
-        }
+        self.with_arity(Arity::Defaulted, None, |atom_id, label| {
+            decode_default_with(atom_id, label, fallback)
+        })
     }
 
-    pub fn optional(mut self) -> Opt<Option<T>, Optn> {
-        let atom_id = self.spec.atom_id;
-        let label =
-            format!("`{}`", self.spec.name.display_long_or_short());
-        self.spec.arity = Arity::Opt;
-        Opt {
-            spec: self.spec,
-            decode: Box::new(move |matches| {
-                decode_optional_value(atom_id, &label, matches)
-            }),
-            marker: PhantomData,
-        }
+    pub fn optional(self) -> Opt<Option<T>, Optn> {
+        self.with_arity(Arity::Optional, None, decode_optional)
     }
 
-    pub fn many(mut self) -> Opt<Vec<T>, Many> {
-        let atom_id = self.spec.atom_id;
-        let label =
-            format!("`{}`", self.spec.name.display_long_or_short());
-        self.spec.arity = Arity::Many;
-        Opt {
-            spec: self.spec,
-            decode: Box::new(move |matches| {
-                decode_many_values(atom_id, &label, matches)
-            }),
-            marker: PhantomData,
-        }
+    pub fn many(self) -> Opt<Vec<T>, Many> {
+        self.with_arity(Arity::Many, None, decode_many)
     }
 
-    pub fn many1(mut self) -> Opt<Vec<T>, Many1> {
-        let atom_id = self.spec.atom_id;
-        let label =
-            format!("`{}`", self.spec.name.display_long_or_short());
-        self.spec.arity = Arity::Many1;
-        Opt {
-            spec: self.spec,
-            decode: Box::new(move |matches| {
-                decode_many1_values(atom_id, &label, matches)
-            }),
-            marker: PhantomData,
-        }
+    pub fn many1(self) -> Opt<Vec<T>, Many1> {
+        self.with_arity(Arity::Many1, None, decode_many1)
     }
 }
 
@@ -1044,22 +1038,8 @@ impl<T> Opt<Vec<T>, Many1>
 where
     T: Value,
 {
-    pub fn optional(mut self) -> Opt<Option<Vec<T>>, Optn> {
-        let atom_id = self.spec.atom_id;
-        let label =
-            format!("`{}`", self.spec.name.display_long_or_short());
-        self.spec.arity = Arity::Many;
-        Opt {
-            spec: self.spec,
-            decode: Box::new(move |matches| {
-                if matches.values_of(atom_id).is_empty() {
-                    Ok(None)
-                } else {
-                    decode_many_values(atom_id, &label, matches).map(Some)
-                }
-            }),
-            marker: PhantomData,
-        }
+    pub fn optional(self) -> Opt<Option<Vec<T>>, Optn> {
+        self.with_arity(Arity::Many, None, decode_many1_optional)
     }
 }
 
@@ -1069,7 +1049,7 @@ where
 {
     pub fn parser(self) -> Parser<T> {
         Parser {
-            schema: Schema::Opt(self.spec),
+            schema: Schema::Option(self.spec),
             decode: self.decode,
         }
     }
@@ -1104,7 +1084,7 @@ where
 
 /// Positional argument (`<GAME_DIR>`, `[PATH]...`).
 pub struct Pos<T, A = Req> {
-    spec: PosSpec,
+    spec: PositionalSpec,
     decode: DecodeFunction<T>,
     marker: PhantomData<A>,
 }
@@ -1115,44 +1095,59 @@ where
     T: Value,
 {
     let atom_id = AtomId::next();
-    let label = format!("<{metavar}>");
-    let spec = PosSpec {
-        atom_id,
-        metavar,
-        help: None,
-        default_display: None,
-        show_default: true,
-        possible_values: T::possible_values(),
-        completer: None,
-        arity: Arity::Req,
+    let label = positional_label(metavar);
+    let spec = PositionalSpec {
+        value: ValueSpec::new(atom_id, metavar, T::possible_values()),
         strict_mode: StrictMode::Any,
-        hidden: false,
     };
     Pos {
         spec,
         decode: Box::new(move |matches| {
-            decode_required_value(atom_id, &label, matches)
+            decode_last_value(atom_id, &label, matches)?.ok_or_else(|| {
+                DecodeErrors::single(format!(
+                    "missing required argument {label}"
+                ))
+            })
         }),
         marker: PhantomData,
     }
 }
 
 impl<T, A> Pos<T, A> {
+    fn with_arity<U, NextArity>(
+        mut self,
+        arity: Arity,
+        default_display: Option<String>,
+        build_decode: impl FnOnce(AtomId, String) -> DecodeFunction<U>,
+    ) -> Pos<U, NextArity> {
+        let atom_id = self.spec.value.atom_id;
+        let label = positional_label(self.spec.value.metavar);
+        self.spec.value.arity = arity;
+        if let Some(display) = default_display {
+            self.spec.value.default_display = Some(display);
+        }
+        Pos {
+            spec: self.spec,
+            decode: build_decode(atom_id, label),
+            marker: PhantomData,
+        }
+    }
+
     #[must_use]
     pub fn help(mut self, text: impl Into<String>) -> Self {
-        self.spec.help = Some(text.into());
+        self.spec.value.help = Some(text.into());
         self
     }
 
     #[must_use]
     pub fn hide(mut self) -> Self {
-        self.spec.hidden = true;
+        self.spec.value.hidden = true;
         self
     }
 
     #[must_use]
     pub fn hide_default(mut self) -> Self {
-        self.spec.show_default = false;
+        self.spec.value.show_default = false;
         self
     }
 
@@ -1179,9 +1174,10 @@ impl<T, A> Pos<T, A> {
     where
         C: Into<Candidate>,
     {
-        self.spec.completer = Some(Completer(Box::new(move |prefix| {
-            callback(prefix).into_iter().map(Into::into).collect()
-        })));
+        self.spec.value.completer =
+            Some(Completer(Box::new(move |prefix| {
+                callback(prefix).into_iter().map(Into::into).collect()
+            })));
         self
     }
 }
@@ -1190,76 +1186,35 @@ impl<T> Pos<T, Req>
 where
     T: Value,
 {
-    pub fn default(mut self, value: T) -> Pos<T, Defaulted>
+    pub fn default(self, value: T) -> Pos<T, Defaulted>
     where
         T: Clone,
     {
-        let atom_id = self.spec.atom_id;
-        let label = format!("<{}>", self.spec.metavar);
-        self.spec.arity = Arity::Defaulted;
-        self.spec.default_display = value.default_text();
-        Pos {
-            spec: self.spec,
-            decode: Box::new(move |matches| {
-                decode_default_value(atom_id, &label, &value, matches)
-            }),
-            marker: PhantomData,
-        }
+        let display = value.default_text();
+        self.with_arity(Arity::Defaulted, display, |atom_id, label| {
+            decode_default(atom_id, label, value)
+        })
     }
 
     pub fn default_with(
-        mut self,
+        self,
         fallback: impl Fn() -> T + 'static,
     ) -> Pos<T, Defaulted> {
-        let atom_id = self.spec.atom_id;
-        let label = format!("<{}>", self.spec.metavar);
-        self.spec.arity = Arity::Defaulted;
-        Pos {
-            spec: self.spec,
-            decode: Box::new(move |matches| {
-                decode_default_with(atom_id, &label, &fallback, matches)
-            }),
-            marker: PhantomData,
-        }
+        self.with_arity(Arity::Defaulted, None, |atom_id, label| {
+            decode_default_with(atom_id, label, fallback)
+        })
     }
 
-    pub fn optional(mut self) -> Pos<Option<T>, Optn> {
-        let atom_id = self.spec.atom_id;
-        let label = format!("<{}>", self.spec.metavar);
-        self.spec.arity = Arity::Opt;
-        Pos {
-            spec: self.spec,
-            decode: Box::new(move |matches| {
-                decode_optional_value(atom_id, &label, matches)
-            }),
-            marker: PhantomData,
-        }
+    pub fn optional(self) -> Pos<Option<T>, Optn> {
+        self.with_arity(Arity::Optional, None, decode_optional)
     }
 
-    pub fn many(mut self) -> Pos<Vec<T>, Many> {
-        let atom_id = self.spec.atom_id;
-        let label = format!("<{}>", self.spec.metavar);
-        self.spec.arity = Arity::Many;
-        Pos {
-            spec: self.spec,
-            decode: Box::new(move |matches| {
-                decode_many_values(atom_id, &label, matches)
-            }),
-            marker: PhantomData,
-        }
+    pub fn many(self) -> Pos<Vec<T>, Many> {
+        self.with_arity(Arity::Many, None, decode_many)
     }
 
-    pub fn many1(mut self) -> Pos<Vec<T>, Many1> {
-        let atom_id = self.spec.atom_id;
-        let label = format!("<{}>", self.spec.metavar);
-        self.spec.arity = Arity::Many1;
-        Pos {
-            spec: self.spec,
-            decode: Box::new(move |matches| {
-                decode_many1_values(atom_id, &label, matches)
-            }),
-            marker: PhantomData,
-        }
+    pub fn many1(self) -> Pos<Vec<T>, Many1> {
+        self.with_arity(Arity::Many1, None, decode_many1)
     }
 }
 
@@ -1267,21 +1222,8 @@ impl<T> Pos<Vec<T>, Many1>
 where
     T: Value,
 {
-    pub fn optional(mut self) -> Pos<Option<Vec<T>>, Optn> {
-        let atom_id = self.spec.atom_id;
-        let label = format!("<{}>", self.spec.metavar);
-        self.spec.arity = Arity::Many;
-        Pos {
-            spec: self.spec,
-            decode: Box::new(move |matches| {
-                if matches.values_of(atom_id).is_empty() {
-                    Ok(None)
-                } else {
-                    decode_many_values(atom_id, &label, matches).map(Some)
-                }
-            }),
-            marker: PhantomData,
-        }
+    pub fn optional(self) -> Pos<Option<Vec<T>>, Optn> {
+        self.with_arity(Arity::Many, None, decode_many1_optional)
     }
 }
 
@@ -1291,7 +1233,7 @@ where
 {
     pub fn parser(self) -> Parser<T> {
         Parser {
-            schema: Schema::Pos(self.spec),
+            schema: Schema::Positional(self.spec),
             decode: self.decode,
         }
     }
@@ -1345,8 +1287,8 @@ where
     let right_parser = right.into_parser();
 
     let mut schemas = Vec::new();
-    push_all_schema(&mut schemas, left_parser.schema);
-    push_all_schema(&mut schemas, right_parser.schema);
+    push_flattened_schema(&mut schemas, left_parser.schema);
+    push_flattened_schema(&mut schemas, right_parser.schema);
 
     let left_decode = left_parser.decode;
     let right_decode = right_parser.decode;
@@ -1362,13 +1304,13 @@ where
     })
 }
 
-fn push_all_schema(schemas: &mut Vec<Schema>, schema: Schema) {
+fn push_flattened_schema(schemas: &mut Vec<Schema>, schema: Schema) {
     match schema {
         Schema::Empty => {}
         Schema::All(children) => schemas.extend(children),
         Schema::Flag(spec) => schemas.push(Schema::Flag(spec)),
-        Schema::Opt(spec) => schemas.push(Schema::Opt(spec)),
-        Schema::Pos(spec) => schemas.push(Schema::Pos(spec)),
+        Schema::Option(spec) => schemas.push(Schema::Option(spec)),
+        Schema::Positional(spec) => schemas.push(Schema::Positional(spec)),
         Schema::OneOf(items) => schemas.push(Schema::OneOf(items)),
         Schema::Subcommands(spec) => {
             schemas.push(Schema::Subcommands(spec));
@@ -1382,6 +1324,13 @@ fn push_all_schema(schemas: &mut Vec<Schema>, schema: Schema) {
     }
 }
 
+struct OneOfBranch<T> {
+    match_set: MatchSet,
+    label: String,
+    can_match_empty: bool,
+    decode: DecodeFunction<T>,
+}
+
 /// Choose exactly one branch from `branches`.
 pub fn one_of<T, I>(branches: I) -> Parser<T>
 where
@@ -1390,33 +1339,79 @@ where
     I::Item: IntoParser<T>,
 {
     let mut schemas = Vec::new();
-    let mut decoders = Vec::new();
-    let mut match_sets = Vec::new();
+    let mut compiled_branches = Vec::new();
 
     for branch in branches {
         let parser = branch.into_parser();
-        match_sets.push(MatchSet::from_schema(&parser.schema));
+        compiled_branches.push(OneOfBranch {
+            match_set: MatchSet::from_schema(&parser.schema),
+            label: parser.schema.describe_branch(),
+            can_match_empty: parser.schema.can_match_empty(),
+            decode: parser.decode,
+        });
         schemas.push(parser.schema);
-        decoders.push(parser.decode);
     }
 
     Parser::new(Schema::OneOf(schemas), move |matches| {
-        if let Some(index) =
-            match_sets.iter().position(|set| set.any_matched(matches))
-            && let Some(decoder) = decoders.get(index)
-        {
-            return decoder(matches);
-        }
-        let mut combined_errors = DecodeErrors::default();
-        for decoder in &decoders {
-            match decoder(matches) {
-                Ok(value) => return Ok(value),
-                Err(error) => {
-                    combined_errors = combined_errors.merge(error);
+        let matched_indices: Vec<usize> = compiled_branches
+            .iter()
+            .enumerate()
+            .filter_map(|(index, branch)| {
+                branch.match_set.any_matched(matches).then_some(index)
+            })
+            .collect();
+
+        match matched_indices.as_slice() {
+            [index] => {
+                let Some(branch) = compiled_branches.get(*index) else {
+                    return Err(DecodeErrors::single(
+                        "internal one_of error".to_owned(),
+                    ));
+                };
+                (branch.decode)(matches)
+            }
+            [] => {
+                let mut has_empty_capable = false;
+                let mut combined_errors = DecodeErrors::default();
+                for branch in &compiled_branches {
+                    if branch.can_match_empty {
+                        has_empty_capable = true;
+                        match (branch.decode)(matches) {
+                            Ok(value) => return Ok(value),
+                            Err(error) => {
+                                combined_errors =
+                                    combined_errors.merge(error);
+                            }
+                        }
+                    }
                 }
+                if has_empty_capable {
+                    return Err(combined_errors);
+                }
+                let choices: Vec<&str> = compiled_branches
+                    .iter()
+                    .map(|branch| branch.label.as_str())
+                    .collect();
+                Err(DecodeErrors::single(format!(
+                    "expected one of: {}",
+                    choices.join(", ")
+                )))
+            }
+            _ => {
+                let branch_names: Vec<&str> = matched_indices
+                    .iter()
+                    .filter_map(|&index| {
+                        compiled_branches
+                            .get(index)
+                            .map(|branch| branch.label.as_str())
+                    })
+                    .collect();
+                Err(DecodeErrors::single(format!(
+                    "{} cannot be used together",
+                    branch_names.join(" and ")
+                )))
             }
         }
-        Err(combined_errors)
     })
 }
 
@@ -1427,10 +1422,9 @@ enum ExitStream {
 }
 
 /// Early termination outcome (`--help`, `--version`, completion, or parse error).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EarlyExit {
     stream: ExitStream,
-    code: ExitCode,
     plain: String,
     colored: Option<String>,
 }
@@ -1439,7 +1433,6 @@ impl EarlyExit {
     pub(crate) fn stdout(plain: String) -> Self {
         Self {
             stream: ExitStream::Stdout,
-            code: ExitCode::SUCCESS,
             plain,
             colored: None,
         }
@@ -1448,7 +1441,6 @@ impl EarlyExit {
     pub(crate) fn stdout_styled(plain: String, colored: String) -> Self {
         Self {
             stream: ExitStream::Stdout,
-            code: ExitCode::SUCCESS,
             plain,
             colored: Some(colored),
         }
@@ -1457,20 +1449,23 @@ impl EarlyExit {
     pub(crate) fn stderr(message: &str) -> Self {
         let plain = format!("Error: {message}\n");
         let colored = format!(
-            "\x1b[{};{}mError:{ANSI_RESET} {message}\n",
+            "\x1b[{};{}mError:\x1b[{}m {message}\n",
             fg::Red::ATTR,
             style::Bold::ATTR,
+            style::Reset::ATTR,
         );
         Self {
             stream: ExitStream::Stderr,
-            code: ExitCode::FAILURE,
             plain,
             colored: Some(colored),
         }
     }
 
-    pub fn exit_code(&self) -> ExitCode {
-        self.code
+    pub const fn exit_code(&self) -> ExitCode {
+        match self.stream {
+            ExitStream::Stdout => ExitCode::SUCCESS,
+            ExitStream::Stderr => ExitCode::FAILURE,
+        }
     }
 
     pub fn is_stdout(&self) -> bool {
@@ -1496,7 +1491,7 @@ impl EarlyExit {
 
     /// Write the message to the appropriate stream and return its [`ExitCode`].
     pub fn emit(&self) -> ExitCode {
-        let written = match self.stream {
+        let write_result = match self.stream {
             ExitStream::Stdout => {
                 let handle = stdout();
                 let text = self.rendered_text(handle.has_colors());
@@ -1508,41 +1503,36 @@ impl EarlyExit {
                 handle.lock().write_all(text.as_bytes())
             }
         };
-        if written.is_err() {
-            return self.code;
+        if write_result.is_err() {
+            return self.exit_code();
         }
-        self.code
+        self.exit_code()
     }
 }
 
-type CmdDecodeFunction<T> =
-    Box<dyn Fn(&RawMatches) -> Result<T, DecodeErrors>>;
-
 /// Top-level command or subcommand definition.
 pub struct Cmd<T> {
-    spec: CmdSpec,
-    decode: CmdDecodeFunction<T>,
-    multicall: bool,
-    has_completion: bool,
+    spec: CommandSpec,
+    decode: DecodeFunction<T>,
 }
 
 impl Cmd<()> {
     pub fn new(name: impl Into<CmdName>) -> Self {
         let command_name = name.into();
         Self {
-            spec: CmdSpec {
-                command_id: CmdId::next(),
+            spec: CommandSpec {
+                command_id: CommandId::next(),
                 name: command_name.name,
                 short: command_name.short,
                 aliases: Vec::new(),
                 about: None,
                 version: None,
                 help_if_empty: false,
+                multicall: false,
+                has_completion: false,
                 schema: Schema::Empty,
             },
             decode: Box::new(|_| Ok(())),
-            multicall: false,
-            has_completion: false,
         }
     }
 }
@@ -1551,25 +1541,6 @@ impl<T> Cmd<T>
 where
     T: 'static,
 {
-    pub(crate) fn spec_ref(&self) -> &CmdSpec {
-        &self.spec
-    }
-
-    pub(crate) const fn is_multicall(&self) -> bool {
-        self.multicall
-    }
-
-    pub(crate) const fn has_completion_command(&self) -> bool {
-        self.has_completion
-    }
-
-    pub(crate) fn run_decode(
-        &self,
-        matches: &RawMatches,
-    ) -> Result<T, DecodeErrors> {
-        (self.decode)(matches)
-    }
-
     #[must_use]
     pub fn about(mut self, text: impl Into<String>) -> Self {
         self.spec.about = Some(text.into());
@@ -1596,7 +1567,7 @@ where
     /// Route directly to a matching top-level subcommand when `argv[0]` differs from the binary name.
     #[must_use]
     pub fn multicall(mut self) -> Self {
-        self.multicall = true;
+        self.spec.multicall = true;
         self
     }
 
@@ -1610,7 +1581,7 @@ where
     /// Register a built-in `completion <SHELL>` subcommand handled during parsing.
     #[must_use]
     pub fn with_completion_cmd(mut self) -> Self {
-        self.has_completion = true;
+        self.spec.has_completion = true;
         self
     }
 
@@ -1619,13 +1590,11 @@ where
     where
         U: 'static,
     {
-        let (schema, decode) = parser.into_parser().into_parts();
-        self.spec.schema = schema;
+        let parser = parser.into_parser();
+        self.spec.schema = parser.schema;
         Cmd {
             spec: self.spec,
-            decode,
-            multicall: self.multicall,
-            has_completion: self.has_completion,
+            decode: parser.decode,
         }
     }
 
@@ -1647,32 +1616,26 @@ where
             decode: Box::new(move |matches| {
                 inner_decode(matches).map(&mapper)
             }),
-            multicall: self.multicall,
-            has_completion: self.has_completion,
         }
     }
 
     /// Parse arguments from `std::env::args_os()`.
     pub fn parse_env(&self) -> Result<T, EarlyExit> {
-        if let Some(shell_value) = std::env::var_os("_INO_CLI_COMPLETE")
-            && let Ok(shell) = Shell::parse_value(&shell_value)
-        {
-            let mut environment_args = std::env::args_os();
-            let argv0 = environment_args
-                .next()
-                .unwrap_or_else(|| OsString::from(self.spec.name));
-            let words: Vec<OsString> = environment_args.collect();
-            let candidates = self.complete(argv0, words);
-            let output = complete::format_candidates(&candidates, shell);
-            return Err(EarlyExit::stdout(output));
-        }
-
         let mut environment_args = std::env::args_os();
         let argv0 = environment_args
             .next()
             .unwrap_or_else(|| OsString::from(self.spec.name));
         let raw_args: Vec<OsString> = environment_args.collect();
-        engine::evaluate(self, &argv0, &raw_args)
+
+        if let Some(shell_value) = std::env::var_os(COMPLETION_ENV_VAR)
+            && let Ok(shell) = Shell::parse_value(&shell_value)
+        {
+            let candidates = self.complete(argv0, raw_args);
+            let output = complete::format_candidates(&candidates, shell);
+            return Err(EarlyExit::stdout(output));
+        }
+
+        self.parse_argv(argv0, raw_args)
     }
 
     /// Parse explicit argument tokens using this command's configured name as `argv[0]`.
@@ -1696,16 +1659,59 @@ where
     {
         let collected_args: Vec<OsString> =
             args.into_iter().map(Into::into).collect();
-        engine::evaluate(self, argv0.as_ref(), &collected_args)
+        let completion_spec = self.spec.builtin_completion_spec();
+        match engine::parse_raw(
+            &self.spec,
+            completion_spec.as_ref(),
+            argv0.as_ref(),
+            &collected_args,
+        ) {
+            Ok(ParseOutcome::Matched(raw_matches)) => {
+                (self.decode)(&raw_matches).map_err(|errors| {
+                    EarlyExit::stderr(&errors.messages().join("\n"))
+                })
+            }
+            Ok(ParseOutcome::Help {
+                path,
+                command,
+                is_root,
+                globals,
+            }) => {
+                let RenderedHelp { plain, colored } =
+                    help::render_help(&path, command, is_root, &globals);
+                Err(EarlyExit::stdout_styled(plain, colored))
+            }
+            Ok(ParseOutcome::Version { name, version }) => {
+                Err(EarlyExit::stdout(format!("{name} {version}\n")))
+            }
+            Ok(ParseOutcome::Completion { shell, applet }) => {
+                if let Some(subcommand_name) = applet {
+                    let Some(script) = complete::subcommand_script(
+                        &self.spec,
+                        &subcommand_name,
+                        shell,
+                    ) else {
+                        return Err(EarlyExit::stderr(&format!(
+                            "unknown subcommand `{subcommand_name}`"
+                        )));
+                    };
+                    return Err(EarlyExit::stdout(script));
+                }
+                Err(EarlyExit::stdout(complete::root_script(
+                    &self.spec, shell,
+                )))
+            }
+            Err(errors) => Err(EarlyExit::stderr(&errors.join("\n"))),
+        }
     }
 
     /// Parse `std::env::args_os()` or emit diagnostics and exit the process.
     pub fn run(&self) -> T {
         match self.parse_env() {
             Ok(value) => value,
-            Err(early) => {
-                let code = early.emit();
-                if code == ExitCode::SUCCESS {
+            Err(early_exit) => {
+                let exit_code = early_exit.emit();
+                if exit_code == ExitCode::SUCCESS {
                     std::process::exit(0);
                 }
                 std::process::exit(1);
@@ -1715,16 +1721,7 @@ where
 
     /// Render a shell completion script for this command (plus multicall applets if enabled).
     pub fn completion_script(&self, shell: Shell) -> String {
-        let mut names = vec![self.spec.name];
-        if self.multicall {
-            for cmd in engine::collect_top_commands(&self.spec.schema) {
-                names.push(cmd.name);
-            }
-            if self.has_completion {
-                names.push(COMPLETION_COMMAND);
-            }
-        }
-        complete::format_script(&names, shell)
+        complete::root_script(&self.spec, shell)
     }
 
     /// Render a shell completion script targeting one named subcommand.
@@ -1733,12 +1730,7 @@ where
         subcommand: &str,
         shell: Shell,
     ) -> Option<String> {
-        let found = engine::collect_top_commands(&self.spec.schema)
-            .into_iter()
-            .find(|cmd| cmd.name == subcommand);
-        (found.is_some()
-            || (self.has_completion && subcommand == COMPLETION_COMMAND))
-            .then(|| complete::format_script(&[subcommand], shell))
+        complete::subcommand_script(&self.spec, subcommand, shell)
     }
 
     /// Compute runtime completion candidates for the given `argv[0]` and argument words.
@@ -1755,17 +1747,20 @@ where
             words.into_iter().map(Into::into).collect();
         complete::collect_candidates(
             &self.spec,
-            self.multicall,
-            self.has_completion,
             argv0.as_ref(),
             &collected_words,
         )
     }
 }
 
+struct CommandGroup<T> {
+    heading: Option<&'static str>,
+    commands: Vec<Cmd<T>>,
+}
+
 /// Builder for grouped or flat subcommand sets.
 pub struct Subcommands<T> {
-    groups: Vec<(Option<&'static str>, Vec<Cmd<T>>)>,
+    groups: Vec<CommandGroup<T>>,
 }
 
 impl<T> Default for Subcommands<T> {
@@ -1781,10 +1776,17 @@ impl<T> Subcommands<T> {
 
     #[must_use]
     pub fn command(mut self, command: Cmd<T>) -> Self {
-        if let Some((None, commands)) = self.groups.last_mut() {
+        if let Some(CommandGroup {
+            heading: None,
+            commands,
+        }) = self.groups.last_mut()
+        {
             commands.push(command);
         } else {
-            self.groups.push((None, vec![command]));
+            self.groups.push(CommandGroup {
+                heading: None,
+                commands: vec![command],
+            });
         }
         self
     }
@@ -1795,8 +1797,10 @@ impl<T> Subcommands<T> {
         heading: &'static str,
         commands: impl IntoIterator<Item = Cmd<T>>,
     ) -> Self {
-        self.groups
-            .push((Some(heading), commands.into_iter().collect()));
+        self.groups.push(CommandGroup {
+            heading: Some(heading),
+            commands: commands.into_iter().collect(),
+        });
         self
     }
 }
@@ -1807,16 +1811,16 @@ where
 {
     fn into_parser(self) -> Parser<T> {
         let mut group_specs = Vec::new();
-        let mut decoders: Vec<(CmdId, CmdDecodeFunction<T>)> = Vec::new();
+        let mut decoders: Vec<(CommandId, DecodeFunction<T>)> = Vec::new();
 
-        for (heading, commands) in self.groups {
+        for group in self.groups {
             let mut command_specs = Vec::new();
-            for command in commands {
+            for command in group.commands {
                 decoders.push((command.spec.command_id, command.decode));
                 command_specs.push(command.spec);
             }
-            group_specs.push(CmdGroupSpec {
-                heading,
+            group_specs.push(CommandGroupSpec {
+                heading: group.heading,
                 commands: command_specs,
             });
         }

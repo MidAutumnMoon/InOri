@@ -407,3 +407,201 @@ fn env_boolean_and_presence_semantics() {
         std::env::remove_var("INO_CLI_TEST_NO_COLOR");
     }
 }
+
+#[test]
+fn pre_subcommand_errors_help_and_version_are_preserved() {
+    let qr_command = Cmd::new("qr").parser(cli::flag('c'));
+    let root = Cmd::new("tool").version("1.2.3").parser(cli::zip(
+        cli::flag("trace").global(),
+        Subcommands::new().command(qr_command),
+    ));
+
+    let bogus = root.parse_args(["--bogus", "qr", "-c"]).unwrap_err();
+    assert!(bogus.is_stderr());
+    assert!(bogus.message().contains("--bogus"), "{}", bogus.message());
+
+    let duplicate = root
+        .parse_args(["--trace", "--trace", "qr", "-c"])
+        .unwrap_err();
+    assert!(duplicate.is_stderr());
+    assert!(
+        duplicate
+            .message()
+            .contains("cannot be passed more than once"),
+        "{}",
+        duplicate.message()
+    );
+
+    let help = root.parse_args(["--help", "qr", "-c"]).unwrap_err();
+    assert!(help.is_stdout());
+    assert!(help.message().contains("Usage: tool"), "{}", help.message());
+
+    let version = root.parse_args(["--version", "qr", "-c"]).unwrap_err();
+    assert!(version.is_stdout());
+    assert_eq!(version.message(), "tool 1.2.3\n");
+}
+
+#[test]
+fn completion_handles_builtin_subcommand_short_flags_and_clusters() {
+    let build_command = Cmd::new(('b', "build"))
+        .parser(cli::zip(
+            cli::flag('v'),
+            cli::zip(
+                cli::opt::<Mode>(('m', "mode"), "MODE")
+                    .default(Mode::Light),
+                cli::pos::<String>("TARGET")
+                    .complete(|prefix| {
+                        ["alpha", "beta"]
+                            .into_iter()
+                            .filter(|item| item.starts_with(prefix))
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .many(),
+            ),
+        ))
+        .map(|_| ());
+    let qr_command = Cmd::new("qr");
+    let root = Cmd::new("tool").with_completion_cmd().parser(cli::zip(
+        cli::flag('v'),
+        Subcommands::new()
+            .command(build_command)
+            .command(qr_command),
+    ));
+
+    let shell_candidates = root.complete("tool", ["completion", "fi"]);
+    let shell_values: Vec<&str> = shell_candidates
+        .iter()
+        .map(|candidate| candidate.value.as_str())
+        .collect();
+    assert_eq!(shell_values, ["fish"]);
+
+    let applet_candidates =
+        root.complete("tool", ["completion", "fish", "q"]);
+    let applet_values: Vec<&str> = applet_candidates
+        .iter()
+        .map(|candidate| candidate.value.as_str())
+        .collect();
+    assert_eq!(applet_values, ["qr"]);
+
+    let after_root_short_flag = root.complete("tool", ["-v", "b"]);
+    assert!(
+        after_root_short_flag
+            .iter()
+            .any(|candidate| candidate.value == "build"),
+        "{after_root_short_flag:?}"
+    );
+
+    let after_subcommand_short_flag =
+        root.complete("tool", ["build", "-v", ""]);
+    let target_values: Vec<&str> = after_subcommand_short_flag
+        .iter()
+        .map(|candidate| candidate.value.as_str())
+        .collect();
+    assert_eq!(target_values, ["alpha", "beta"]);
+
+    let after_short_cluster = root.complete("tool", ["build", "-vm", "f"]);
+    let mode_values: Vec<&str> = after_short_cluster
+        .iter()
+        .map(|candidate| candidate.value.as_str())
+        .collect();
+    assert_eq!(mode_values, ["full"]);
+}
+
+#[test]
+fn strict_before_dash_dash_and_completion_index_after_dash_dash() {
+    let non_strict_only = Cmd::new("non-strict")
+        .parser(cli::pos::<String>("HEAD").non_strict());
+    let rejected = non_strict_only
+        .parse_args(["main", "--", "extra"])
+        .unwrap_err();
+    assert!(rejected.is_stderr());
+    assert!(
+        rejected.message().contains("unexpected argument"),
+        "{}",
+        rejected.message()
+    );
+
+    let two_positionals = Cmd::new("pair").parser(cli::zip(
+        cli::pos::<Mode>("FIRST"),
+        cli::pos::<String>("SECOND").complete(|prefix| {
+            ["alpha", "beta"]
+                .into_iter()
+                .filter(|item| item.starts_with(prefix))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        }),
+    ));
+    let completed = two_positionals.complete("pair", ["light", "--", ""]);
+    let values: Vec<&str> = completed
+        .iter()
+        .map(|candidate| candidate.value.as_str())
+        .collect();
+    assert_eq!(values, ["alpha", "beta"]);
+}
+
+#[test]
+fn one_of_with_branch_positionals() {
+    #[derive(Debug, PartialEq)]
+    enum Branch {
+        Alpha(String),
+        Beta(String),
+    }
+
+    let command = Cmd::new("branch").parser(cli::one_of([
+        cli::zip(cli::flag('a'), cli::pos::<String>("A"))
+            .map(|(_, value)| Branch::Alpha(value)),
+        cli::zip(cli::flag('b'), cli::pos::<String>("B"))
+            .map(|(_, value)| Branch::Beta(value)),
+    ]));
+
+    assert_eq!(
+        command.parse_args(["-b", "hello"]).unwrap(),
+        Branch::Beta("hello".to_owned())
+    );
+    let conflict = command.parse_args(["-a", "-b", "hello"]).unwrap_err();
+    assert!(conflict.is_stderr());
+    assert!(
+        conflict.message().contains("cannot be used together"),
+        "{}",
+        conflict.message()
+    );
+}
+
+#[test]
+fn help_formatting_aliases_overrides_version_value_and_optional_summary() {
+    let build_command = Cmd::new(('b', "build")).about("Build project");
+    let root = Cmd::new("tool").version("1.0.0").parser(cli::zip(
+        cli::zip(cli::flag('h'), cli::flag('V')),
+        Subcommands::new().command(build_command),
+    ));
+    let help = root.parse_args(["--help"]).unwrap_err();
+    let text = help.message();
+    assert!(text.contains("    build, b"), "{text}");
+    assert!(!text.contains("build, -b"), "{text}");
+    assert!(!text.contains("-h, --help"), "{text}");
+    assert!(!text.contains("-V, --version"), "{text}");
+    assert!(text.contains("    --help"), "{text}");
+    assert!(text.contains("    --version"), "{text}");
+
+    let no_version =
+        Cmd::new("no-version").parser(cli::opt::<String>("name", "NAME"));
+    assert_eq!(no_version.parse_args(["--name", "-V"]).unwrap(), "-V");
+
+    let optional_three = Cmd::new("optional-group").parser(
+        cli::zip(
+            cli::zip(cli::opt::<u8>("a", "A"), cli::opt::<u8>("b", "B")),
+            cli::opt::<u8>("c", "C"),
+        )
+        .optional(),
+    );
+    let optional_help = optional_three.parse_args(["--help"]).unwrap_err();
+    assert!(
+        optional_help
+            .message()
+            .lines()
+            .any(|line| line == "Usage: optional-group [OPTIONS]"),
+        "{}",
+        optional_help.message()
+    );
+}
