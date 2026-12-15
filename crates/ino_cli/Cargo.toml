@@ -1,6 +1,6 @@
 [package]
 name = "ino_cli"
-version = "0.2.0"
+version = "0.3.0"
 description = "Schema-first CLI argument parser"
 documentation = "https://docs.rs/ino_cli"
 categories = ["command-line-interface"]
