@@ -23,6 +23,8 @@ use rayon::prelude::*;
 use tempfile::Builder;
 use tracing::debug;
 
+use crate::completion::PathCompletion;
+use crate::completion::path_completer;
 use crate::fs::backup_path;
 use crate::fs::collect_images;
 use crate::fs::destination_path;
@@ -66,6 +68,7 @@ pub fn shared_cli() -> Parser<SharedOpts> {
     cli::fields!(SharedOpts {
         workspace: cli::option::<PathBuf>(('W', "workspace"), "DIR")
             .help("Starting point for discovery and the `.backup` tree. Defaults to PWD")
+            .complete(path_completer(PathCompletion::Directories))
             .optional(),
         no_backup: cli::flag(('N', "no-backup")).help(
             "Keep originals in place instead of moving them to `.backup`",
@@ -78,6 +81,7 @@ pub fn shared_cli() -> Parser<SharedOpts> {
         ),
         manual_selection: cli::positional::<PathBuf>("PATH")
             .help("Explicit files or directories. Manual selection keeps originals")
+            .complete(path_completer(PathCompletion::FilesAndDirectories))
             .one_or_more()
             .optional(),
     })

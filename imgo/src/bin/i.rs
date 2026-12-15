@@ -318,6 +318,60 @@ mod tests {
     }
 
     #[test]
+    fn completes_shared_paths_for_transcoder_subcommands() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        fs_err::create_dir_all(root.join("nested")).unwrap();
+        fs_err::write(root.join("page.png"), b"png").unwrap();
+        let root_prefix = format!("{}/", root.display());
+        let file_prefix = format!("{root_prefix}pa");
+        let directory_prefix = format!("{root_prefix}ne");
+        let page_path = format!("{root_prefix}page.png");
+        let nested_path = format!("{root_prefix}nested/");
+
+        for subcommand in ["avif", "jxl"] {
+            let file_candidates =
+                cli().complete("i", [subcommand, file_prefix.as_str()]);
+            assert_eq!(
+                file_candidates
+                    .iter()
+                    .map(|candidate| candidate.value.as_str())
+                    .collect::<Vec<_>>(),
+                vec![page_path.as_str()]
+            );
+
+            let directory_candidates = cli()
+                .complete("i", [subcommand, directory_prefix.as_str()]);
+            assert_eq!(
+                directory_candidates
+                    .iter()
+                    .map(|candidate| candidate.value.as_str())
+                    .collect::<Vec<_>>(),
+                vec![nested_path.as_str()]
+            );
+
+            let workspace_candidates = cli().complete(
+                "i",
+                [subcommand, "-W", directory_prefix.as_str()],
+            );
+            assert_eq!(
+                workspace_candidates
+                    .iter()
+                    .map(|candidate| candidate.value.as_str())
+                    .collect::<Vec<_>>(),
+                vec![nested_path.as_str()]
+            );
+
+            let workspace_file_candidates = cli()
+                .complete("i", [subcommand, "-W", file_prefix.as_str()]);
+            assert_eq!(
+                workspace_file_candidates,
+                Vec::<cli::Candidate>::new()
+            );
+        }
+    }
+
+    #[test]
     fn rejects_unknown_flags_and_shells() {
         assert!(
             parse(&["avif", "--nope"])

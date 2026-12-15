@@ -8,6 +8,7 @@ pub mod automation;
 pub mod classify;
 pub mod img;
 
+mod completion;
 pub mod fs;
 
 pub mod transcoder;
