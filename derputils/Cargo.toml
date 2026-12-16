@@ -21,7 +21,6 @@ ino_tracing.workspace = true
 qrcode = { version = "0", features = ["svg"] }
 tracing.workspace = true
 uuid = { version = "1", features = ["v7"] }
-gix-discover = { version = "0.58.0", features = [ "sha1" ] }
 path-clean.workspace = true
 
 [dev-dependencies]

@@ -21,7 +21,6 @@ fn upwards() -> std::process::Output {
         .unwrap()
 }
 
-/// The minimum `.git` layout `gix-discover` accepts as a repository.
 fn plant_git_files(git_dir: &ChildPath) {
     git_dir.create_dir_all().unwrap();
     git_dir

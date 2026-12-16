@@ -3,13 +3,14 @@
 //! output when there is no upward boundary.
 
 use std::env::current_dir;
+use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use eros::Context as _;
-use gix_discover::upwards;
 use ino_cli::Command;
+use ino_path::PathExt as _;
 use tracing::debug;
 use tracing::instrument;
 use tracing::trace;
@@ -26,22 +27,14 @@ pub fn cmd() -> Command<()> {
 #[instrument]
 pub fn run() -> eros::Result<ExitCode> {
     let cwd = current_dir().context("Failed to get CWD")?;
+    let toplevel = find_toplevel(&cwd)?;
+    debug!(?toplevel);
 
-    // Heuristics run cheapest-first: pure path comparison before parent
-    // traversal with IO.
-    let decision = match heuristic_nix_store(&cwd) {
-        Some(decision) => decision,
-        None => heuristic_git(&cwd)?.unwrap_or(Decision::StayHere),
+    let Some(toplevel) = toplevel else {
+        return Ok(ExitCode::FAILURE);
     };
-    debug!(?decision);
-
-    match decision {
-        Decision::StayHere => Ok(ExitCode::FAILURE),
-        Decision::GoUpward(toplevel) => {
-            print_toplevel(&toplevel)?;
-            Ok(ExitCode::SUCCESS)
-        }
-    }
+    print_toplevel(&toplevel)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Writes `toplevel` to stdout as raw bytes. Callers consume the output
@@ -57,45 +50,48 @@ fn print_toplevel(toplevel: &Path) -> eros::Result<()> {
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Decision {
-    StayHere,
-    GoUpward(PathBuf),
+#[instrument]
+fn find_toplevel(cwd: &Path) -> eros::Result<Option<PathBuf>> {
+    // Heuristics run cheapest-first: pure path comparison before parent
+    // traversal with IO.
+    if let Ok(relative_to_store) = cwd.strip_prefix(NIX_STORE) {
+        trace!("CWD is inside the nix store, skipping git discovery");
+        return Ok(relative_to_store
+            .components()
+            .next()
+            .map(|package| Path::new(NIX_STORE).join(package)));
+    }
+    trace!("CWD is outside of the nix store, trying git discovery");
+
+    for ancestor in cwd.ancestors() {
+        if is_git_toplevel(ancestor)
+            .context("Failed to inspect git metadata")?
+        {
+            return Ok(Some(ancestor.to_path_buf()));
+        }
+    }
+
+    trace!("CWD is not inside a git repository");
+    Ok(None)
 }
 
-/// `None` means the heuristic does not apply, deferring to the next one.
-#[instrument]
-fn heuristic_nix_store(cwd: &Path) -> Option<Decision> {
-    let Some(rest) = cwd.strip_prefix(NIX_STORE).ok() else {
-        trace!("CWD is outside of the nix store, skipping this heuristic");
-        return None;
-    };
+fn is_git_toplevel(directory: &Path) -> io::Result<bool> {
+    const BARE_REPO_REQUIRED_ENTRIES: [&str; 3] = ["HEAD", "objects", "refs"];
 
-    let Some(package) = rest.components().next() else {
-        return Some(Decision::StayHere);
-    };
-
-    Some(Decision::GoUpward(Path::new(NIX_STORE).join(package)))
-}
-
-#[instrument]
-fn heuristic_git(cwd: &Path) -> eros::Result<Option<Decision>> {
-    let (repo, _trust) = match upwards(cwd) {
-        Ok(found) => found,
-        Err(err) if err.is_not_found() => {
-            trace!(
-                "CWD is not inside a git repository, skipping this heuristic"
-            );
-            return Ok(None);
+    if directory.join(".git").try_exists_no_traverse()? {
+        return Ok(true);
+    }
+    // A non-bare repository's `.git` has the bare layout; skip it so the walk
+    // reaches the work tree above.
+    if directory.ends_with(".git") {
+        return Ok(false);
+    }
+    for required_entry in BARE_REPO_REQUIRED_ENTRIES {
+        if !directory.join(required_entry).try_exists_no_traverse()? {
+            return Ok(false);
         }
-        Err(err) => {
-            Err(err).context("Failed to search for a git repository")?
-        }
-    };
-
-    let (git_dir, work_dir) =
-        repo.into_repository_and_work_tree_directories();
-    Ok(Some(Decision::GoUpward(work_dir.unwrap_or(git_dir))))
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -106,28 +102,23 @@ mod test {
     use assert_fs::fixture::ChildPath;
     use assert_fs::prelude::*;
 
-    fn nix_decision(path: &str) -> Option<Decision> {
-        heuristic_nix_store(Path::new(path))
+    fn toplevel(path: &str) -> Option<PathBuf> {
+        find_toplevel(Path::new(path)).unwrap()
     }
 
     #[test]
     fn nix_store_heuristic() {
-        assert_eq!(nix_decision("/nix/store"), Some(Decision::StayHere));
-        assert_eq!(nix_decision("/nix"), None);
-        assert_eq!(nix_decision("/nix/storefoo"), None);
-        assert_eq!(nix_decision("/home/teapot"), None);
-
+        assert_eq!(toplevel("/nix/store"), None);
         assert_eq!(
-            nix_decision("/nix/store/abc-glibc-2.39"),
-            Some(Decision::GoUpward("/nix/store/abc-glibc-2.39".into()))
+            toplevel("/nix/store/abc-glibc-2.39"),
+            Some("/nix/store/abc-glibc-2.39".into())
         );
         assert_eq!(
-            nix_decision("/nix/store/abc-glibc-2.39/share/man"),
-            Some(Decision::GoUpward("/nix/store/abc-glibc-2.39".into()))
+            toplevel("/nix/store/abc-glibc-2.39/share/man"),
+            Some("/nix/store/abc-glibc-2.39".into())
         );
     }
 
-    /// The minimum `.git` layout `gix-discover` accepts as a repository.
     fn plant_git_files(git_dir: &ChildPath) {
         git_dir.create_dir_all().unwrap();
         git_dir
@@ -147,8 +138,8 @@ mod test {
 
         for start in [repo.path(), nested.path()] {
             assert_eq!(
-                heuristic_git(start).unwrap(),
-                Some(Decision::GoUpward(repo.path().to_path_buf()))
+                find_toplevel(start).unwrap(),
+                Some(repo.path().to_path_buf())
             );
         }
     }
@@ -160,31 +151,49 @@ mod test {
         let inner = repo.child(".git/objects");
 
         assert_eq!(
-            heuristic_git(inner.path()).unwrap(),
-            Some(Decision::GoUpward(repo.path().to_path_buf()))
+            find_toplevel(inner.path()).unwrap(),
+            Some(repo.path().to_path_buf())
         );
     }
 
     #[test]
     fn bare_git_repo_toplevel_is_git_dir() {
-        let tmp = TempDir::new().unwrap();
-        let bare = tmp.child("bare.git");
+        let temp_dir = TempDir::new().unwrap();
+        let bare = temp_dir.child("bare.git");
         plant_git_files(&bare);
         let inner = bare.child("objects");
 
         assert_eq!(
-            heuristic_git(inner.path()).unwrap(),
-            Some(Decision::GoUpward(bare.to_path_buf()))
+            find_toplevel(inner.path()).unwrap(),
+            Some(bare.to_path_buf())
         );
     }
 
     #[test]
     fn outside_git_repo_is_unclassified() {
-        let tmp = TempDir::new().unwrap();
-        tmp.child("plain").create_dir_all().unwrap();
+        let temp_dir = TempDir::new().unwrap();
+        temp_dir.child("plain").create_dir_all().unwrap();
         assert_eq!(
-            heuristic_git(tmp.child("plain").path()).unwrap(),
+            find_toplevel(temp_dir.child("plain").path()).unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn git_file_marks_work_tree_root() {
+        let temp_dir = TempDir::new().unwrap();
+        let worktree = temp_dir.child("worktree");
+        worktree.create_dir_all().unwrap();
+        worktree
+            .child(".git")
+            .write_str("gitdir: ../main/.git/worktrees/worktree\n")
+            .unwrap();
+        let nested = worktree.child("deep/nested");
+        nested.create_dir_all().unwrap();
+
+        assert_eq!(
+            find_toplevel(nested.path()).unwrap(),
+            Some(worktree.to_path_buf())
         );
     }
 }
