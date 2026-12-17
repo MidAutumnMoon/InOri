@@ -9,8 +9,6 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::Write as _;
-use std::io::stderr;
-use std::io::stdout;
 use std::marker::PhantomData;
 use std::net::IpAddr;
 use std::net::Ipv4Addr;
@@ -30,8 +28,6 @@ use std::num::NonZeroU128;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
-
-use ino_color::HasColors as _;
 
 use crate::engine::ParseOutcome;
 use crate::help::RenderedText;
@@ -1503,16 +1499,13 @@ impl EarlyExit {
 
     /// Write the message to the appropriate stream and return its [`ExitCode`].
     pub fn emit(&self) -> ExitCode {
+        let text = self.text.as_output();
         let write_result = match self.stream {
             ExitStream::Stdout => {
-                let handle = stdout();
-                let text = self.text.styled_or_plain(handle.has_colors());
-                handle.lock().write_all(text.as_bytes())
+                anstream::stdout().lock().write_all(text.as_bytes())
             }
             ExitStream::Stderr => {
-                let handle = stderr();
-                let text = self.text.styled_or_plain(handle.has_colors());
-                handle.lock().write_all(text.as_bytes())
+                anstream::stderr().lock().write_all(text.as_bytes())
             }
         };
         if write_result.is_err() {

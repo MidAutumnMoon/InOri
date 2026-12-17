@@ -1,8 +1,6 @@
 use eros::Context as _;
 use indicatif::ProgressBar;
 use indicatif::ProgressStyle;
-use ino_color::ceprintln;
-use ino_color::fg;
 
 use crate::lore::DecryptAction;
 use crate::lore::ENCRYPTED_PART_LEN;
@@ -78,7 +76,11 @@ pub fn run(
     assets: &[EncryptedAsset],
     method: &DecryptAction,
 ) -> eros::Result<()> {
+    use anstyle::AnsiColor;
+    use anstyle::Style;
     use rayon::prelude::*;
+
+    const ERROR_STYLE: Style = AnsiColor::Red.on_default();
 
     let pb = ProgressBar::new(assets.len() as u64);
     pb.set_style(
@@ -103,9 +105,8 @@ pub fn run(
                 }
                 Err(err) => {
                     pb.suspend(|| {
-                        ceprintln!(
-                            fg::Red,
-                            "(err) {}: {err}",
+                        anstream::eprintln!(
+                            "{ERROR_STYLE}(err) {}: {err}{ERROR_STYLE:#}",
                             asset.path().display()
                         );
                     });

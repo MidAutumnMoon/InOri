@@ -12,7 +12,8 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
-ino_color.workspace = true
+anstream.workspace = true
+anstyle.workspace = true
 ino_path.workspace = true
 ino_cli.workspace = true
 eros.workspace = true

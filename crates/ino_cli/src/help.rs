@@ -1,8 +1,7 @@
 use std::fmt;
 
-use ino_color::AnsiSgr as _;
-use ino_color::fg;
-use ino_color::style;
+use anstyle::AnsiColor;
+use anstyle::Style;
 use unicode_width::UnicodeWidthStr as _;
 
 use crate::COMPLETION_ABOUT;
@@ -29,6 +28,8 @@ use crate::schema::ValueSpec;
 const ROW_INDENT: &str = "    ";
 const COLUMN_GAP: usize = 2;
 const MAX_INLINE_OPTIONAL_OPTIONS: usize = 2;
+const HEADING_STYLE: Style = Style::new().bold().underline();
+const ERROR_STYLE: Style = AnsiColor::Red.on_default().bold();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedText {
@@ -37,10 +38,10 @@ pub struct RenderedText {
 }
 
 impl RenderedText {
-    fn styled(plain: String, styled: String) -> Self {
+    fn new() -> Self {
         Self {
-            plain,
-            styled: Some(styled),
+            plain: String::new(),
+            styled: Some(String::new()),
         }
     }
 
@@ -48,12 +49,32 @@ impl RenderedText {
         &self.plain
     }
 
-    pub fn styled_or_plain(&self, has_colors: bool) -> &str {
-        if has_colors {
-            self.styled.as_deref().unwrap_or(&self.plain)
-        } else {
-            &self.plain
+    pub fn as_output(&self) -> &str {
+        self.styled.as_deref().unwrap_or(&self.plain)
+    }
+
+    fn push_plain(&mut self, text: &str) {
+        self.plain.push_str(text);
+        if let Some(styled) = &mut self.styled {
+            styled.push_str(text);
         }
+    }
+
+    fn push_styled(&mut self, style: Style, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.plain.push_str(text);
+        if let Some(styled) = &mut self.styled {
+            write_formatted(
+                styled,
+                format_args!("{style}{text}{style:#}"),
+            );
+        }
+    }
+
+    fn newline(&mut self) {
+        self.push_plain("\n");
     }
 }
 
@@ -63,68 +84,6 @@ impl From<String> for RenderedText {
             plain,
             styled: None,
         }
-    }
-}
-
-struct StyledWriter {
-    plain: String,
-    styled: String,
-}
-
-impl StyledWriter {
-    fn new() -> Self {
-        Self {
-            plain: String::new(),
-            styled: String::new(),
-        }
-    }
-
-    fn push_plain(&mut self, text: &str) {
-        self.plain.push_str(text);
-        self.styled.push_str(text);
-    }
-
-    fn push_styled(
-        &mut self,
-        style_prefix: fmt::Arguments<'_>,
-        text: &str,
-    ) {
-        if text.is_empty() {
-            return;
-        }
-        self.plain.push_str(text);
-        write_formatted(&mut self.styled, style_prefix);
-        self.styled.push_str(text);
-        write_formatted(
-            &mut self.styled,
-            format_args!("\x1b[{}m", style::Reset::ATTR),
-        );
-    }
-
-    fn push_heading(&mut self, heading: &str) {
-        self.push_styled(
-            format_args!(
-                "\x1b[{};{}m",
-                style::Bold::ATTR,
-                style::Underline::ATTR
-            ),
-            heading,
-        );
-    }
-
-    fn push_error(&mut self, text: &str) {
-        self.push_styled(
-            format_args!("\x1b[{};{}m", fg::Red::ATTR, style::Bold::ATTR),
-            text,
-        );
-    }
-
-    fn newline(&mut self) {
-        self.push_plain("\n");
-    }
-
-    fn finish(self) -> RenderedText {
-        RenderedText::styled(self.plain, self.styled)
     }
 }
 
@@ -139,9 +98,9 @@ pub fn render_error(
     scope: Option<&ResolvedScope<'_>>,
     fallback_command_name: &str,
 ) -> RenderedText {
-    let mut writer = StyledWriter::new();
+    let mut writer = RenderedText::new();
     for message in messages {
-        writer.push_error("Error:");
+        writer.push_styled(ERROR_STYLE, "Error:");
         writer.push_plain(" ");
         writer.push_plain(message);
         writer.newline();
@@ -159,13 +118,13 @@ pub fn render_error(
         "Try `{command_display} {HELP_FLAG}` for more information.\n"
     ));
 
-    writer.finish()
+    writer
 }
 
 pub fn render_help(scope: &ResolvedScope<'_>) -> RenderedText {
     let command = scope.command;
     let globals = &scope.globals;
-    let mut writer = StyledWriter::new();
+    let mut writer = RenderedText::new();
 
     if let Some(about) = &command.about {
         writer.push_plain(about.trim_end());
@@ -254,7 +213,7 @@ pub fn render_help(scope: &ResolvedScope<'_>) -> RenderedText {
         );
     }
 
-    writer.finish()
+    writer
 }
 
 struct HelpRow {
@@ -273,8 +232,8 @@ struct ValueSyntax {
     require_equals: bool,
 }
 
-fn write_usage_line(writer: &mut StyledWriter, scope: &ResolvedScope<'_>) {
-    writer.push_heading("Usage:");
+fn write_usage_line(writer: &mut RenderedText, scope: &ResolvedScope<'_>) {
+    writer.push_styled(HEADING_STYLE, "Usage:");
     writer.push_plain(" ");
     writer.push_plain(&scope.path.join(" "));
     let usage = render_usage(&scope.command.schema, &scope.globals);
@@ -285,7 +244,7 @@ fn write_usage_line(writer: &mut StyledWriter, scope: &ResolvedScope<'_>) {
     writer.newline();
 }
 
-fn write_rows(writer: &mut StyledWriter, rows: &[HelpRow]) {
+fn write_rows(writer: &mut RenderedText, rows: &[HelpRow]) {
     let max_syntax_width =
         rows.iter().map(|row| row.syntax.width()).max().unwrap_or(0);
     for row in rows {
@@ -318,7 +277,7 @@ fn write_rows(writer: &mut StyledWriter, rows: &[HelpRow]) {
 }
 
 fn write_section(
-    writer: &mut StyledWriter,
+    writer: &mut RenderedText,
     heading: &str,
     rows: &[HelpRow],
 ) {
@@ -326,13 +285,13 @@ fn write_section(
         return;
     }
     writer.newline();
-    writer.push_heading(heading);
+    writer.push_styled(HEADING_STYLE, heading);
     writer.newline();
     write_rows(writer, rows);
 }
 
 fn render_command_sections(
-    writer: &mut StyledWriter,
+    writer: &mut RenderedText,
     groups: &[&CommandGroupSpec],
     include_completion: bool,
 ) {

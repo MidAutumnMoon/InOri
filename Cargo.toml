@@ -21,11 +21,12 @@ rust-version = "1.100.0"
 [workspace.dependencies]
 # InOri internal crates
 ino_cli = { path = "./crates/ino_cli" }
-ino_color = { path = "./crates/ino_color", version = "5.0.1" }
 ino_tracing = { path = "./crates/ino_tracing" }
 ino_path = { path = "./crates/ino_path" }
 
 # Shared dependencies (InOri + Noah)
+anstream = "1"
+anstyle = "1"
 assert_fs = "1"
 eros = { version = "0.8", default-features = false, features = [ "context" ] }
 fs-err = "3"

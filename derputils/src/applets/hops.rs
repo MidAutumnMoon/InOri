@@ -12,9 +12,6 @@ use std::process::ExitCode;
 use eros::Context as _;
 use ino_cli as cli;
 use ino_cli::Command;
-use ino_color::cprint;
-use ino_color::fg;
-use ino_color::style;
 use ino_path::PathExt as _;
 use ino_path::is_executable::IsExecutable as _;
 use tracing::debug;
@@ -249,19 +246,25 @@ impl Subject {
 }
 
 fn explain_path(path: AbsolutePath) {
+    use anstyle::AnsiColor;
+    use anstyle::Style;
+
+    const PATH_STYLE: Style = AnsiColor::Blue.on_default();
+    const NOTE_STYLE: Style = Style::new().italic();
+
     trace!(?path);
 
     let subject = Subject::new(path);
 
-    cprint!(fg::Blue, "{}", subject.path);
-    if !matches!(subject.kind, SubjectKind::Normal) {
-        cprint!(
-            (fg::Default, style::Italic),
-            " <- {}",
-            subject.describe()
+    if matches!(subject.kind, SubjectKind::Normal) {
+        anstream::println!("{PATH_STYLE}{}{PATH_STYLE:#}", subject.path);
+    } else {
+        anstream::println!(
+            "{PATH_STYLE}{}{PATH_STYLE:#}{NOTE_STYLE} <- {}{NOTE_STYLE:#}",
+            subject.path,
+            subject.describe(),
         );
     }
-    println!();
 }
 
 #[cfg(test)]

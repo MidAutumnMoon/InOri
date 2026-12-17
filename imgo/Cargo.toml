@@ -10,12 +10,13 @@ rust-version.workspace = true
 [lib]
 
 [dependencies]
+anstream.workspace = true
+anstyle.workspace = true
 eros.workspace = true
 fs-err.workspace = true
 image = { workspace = true }
 indicatif = "0.18.3"
 ino_cli.workspace = true
-ino_color.workspace = true
 ino_tracing.workspace = true
 natord = "1.0.9"
 rayon.workspace = true

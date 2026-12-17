@@ -8,16 +8,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anstyle::AnsiColor;
+use anstyle::Style;
 use eros::Context as _;
 use fs_err::OpenOptions;
 use indicatif::ProgressBar;
 use indicatif::ProgressStyle;
 use ino_cli as cli;
 use ino_cli::Parser;
-use ino_color::ceprintln;
-use ino_color::fg::BrightBlue;
-use ino_color::fg::Red;
-use ino_color::fg::Yellow;
 use rayon::ThreadPoolBuilder;
 use rayon::prelude::*;
 use tempfile::Builder;
@@ -34,6 +32,10 @@ use crate::img::ImageFormat;
 use crate::recipe::Recipe;
 use crate::transcoder::operation::Outcome;
 use crate::transcoder::operation::Pixel;
+
+const INFO_STYLE: Style = AnsiColor::BrightBlue.on_default();
+const WARN_STYLE: Style = AnsiColor::Yellow.on_default();
+const ERROR_STYLE: Style = AnsiColor::Red.on_default();
 
 /// Shared CLI options for direct, single-recipe commands.
 #[derive(Debug)]
@@ -231,10 +233,13 @@ pub fn run_pipeline_pixel(
     shared: &SharedOpts,
     transcoder: &dyn Pixel,
 ) -> eros::Result<BatchSummary> {
-    ceprintln!(Yellow, "[Transcoder is {}]", transcoder.id());
-    ceprintln!(
-        Yellow,
-        "Note: metadata (EXIF/ICC) is stripped; GIF uses first frame only."
+    anstream::eprintln!(
+        "{WARN_STYLE}[Transcoder is {}]{WARN_STYLE:#}",
+        transcoder.id()
+    );
+    anstream::eprintln!(
+        "{WARN_STYLE}Note: metadata (EXIF/ICC) is stripped; \
+         GIF uses first frame only.{WARN_STYLE:#}"
     );
     let (workspace, images) =
         collect_for(shared, transcoder.input_formats())?;
@@ -334,7 +339,9 @@ where
     Execute: Fn(&T, &Path, &Path) -> eros::Result<Outcome> + Send + Sync,
 {
     if items.is_empty() {
-        ceprintln!(Yellow, "No images to process.");
+        anstream::eprintln!(
+            "{WARN_STYLE}No images to process.{WARN_STYLE:#}"
+        );
         return Ok(BatchSummary::default());
     }
 
@@ -377,16 +384,17 @@ where
                     Ok(Outcome::Produced(warnings)) => {
                         for warning in warnings {
                             bar.suspend(|| {
-                                ceprintln!(Yellow, "{warning}");
+                                anstream::eprintln!(
+                                    "{WARN_STYLE}{warning}{WARN_STYLE:#}"
+                                );
                             });
                         }
                         JobStatus::Produced
                     }
                     Ok(Outcome::Skipped(reason)) => {
                         bar.suspend(|| {
-                            ceprintln!(
-                                Yellow,
-                                "Skipped {}: {reason}",
+                            anstream::eprintln!(
+                                "{WARN_STYLE}Skipped {}: {reason}{WARN_STYLE:#}",
                                 image.path.display()
                             );
                         });
@@ -394,9 +402,8 @@ where
                     }
                     Err(error) => {
                         bar.suspend(|| {
-                            ceprintln!(
-                                Red,
-                                "Failed to process {}: {error:#?}",
+                            anstream::eprintln!(
+                                "{ERROR_STYLE}Failed to process {}: {error:#?}{ERROR_STYLE:#}",
                                 image.path.display()
                             );
                         });
@@ -575,7 +582,10 @@ fn process_one(
         source_commit,
     } = pending;
     bar.suspend(|| {
-        ceprintln!(BrightBlue, "Processing: {}", image.path.display());
+        anstream::eprintln!(
+            "{INFO_STYLE}Processing: {}{INFO_STYLE:#}",
+            image.path.display()
+        );
     });
     let parent = destination.parent().ok_or_else(|| {
         eros::error!("destination has no parent directory")
