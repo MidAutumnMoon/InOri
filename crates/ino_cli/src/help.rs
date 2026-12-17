@@ -30,64 +30,93 @@ const ROW_INDENT: &str = "    ";
 const COLUMN_GAP: usize = 2;
 const MAX_INLINE_OPTIONAL_OPTIONS: usize = 2;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedText {
-    pub plain: String,
-    pub colored: String,
+    plain: String,
+    styled: Option<String>,
 }
 
-#[derive(Clone, Copy)]
-enum TextStyle {
-    Heading,
-    Syntax,
-    Dim,
-    Error,
+impl RenderedText {
+    fn styled(plain: String, styled: String) -> Self {
+        Self {
+            plain,
+            styled: Some(styled),
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.plain
+    }
+
+    pub fn styled_or_plain(&self, has_colors: bool) -> &str {
+        if has_colors {
+            self.styled.as_deref().unwrap_or(&self.plain)
+        } else {
+            &self.plain
+        }
+    }
+}
+
+impl From<String> for RenderedText {
+    fn from(plain: String) -> Self {
+        Self {
+            plain,
+            styled: None,
+        }
+    }
 }
 
 struct StyledWriter {
     plain: String,
-    colored: String,
+    styled: String,
 }
 
 impl StyledWriter {
     fn new() -> Self {
         Self {
             plain: String::new(),
-            colored: String::new(),
+            styled: String::new(),
         }
     }
 
     fn push_plain(&mut self, text: &str) {
         self.plain.push_str(text);
-        self.colored.push_str(text);
+        self.styled.push_str(text);
     }
 
-    fn push_styled(&mut self, text_style: TextStyle, text: &str) {
+    fn push_styled(
+        &mut self,
+        style_prefix: fmt::Arguments<'_>,
+        text: &str,
+    ) {
         if text.is_empty() {
             return;
         }
         self.plain.push_str(text);
-        push_style_prefix(&mut self.colored, text_style);
-        self.colored.push_str(text);
+        write_formatted(&mut self.styled, style_prefix);
+        self.styled.push_str(text);
         write_formatted(
-            &mut self.colored,
+            &mut self.styled,
             format_args!("\x1b[{}m", style::Reset::ATTR),
         );
     }
 
     fn push_heading(&mut self, heading: &str) {
-        self.push_styled(TextStyle::Heading, heading);
-    }
-
-    fn push_syntax(&mut self, syntax: &str) {
-        self.push_styled(TextStyle::Syntax, syntax);
-    }
-
-    fn push_dim(&mut self, text: &str) {
-        self.push_styled(TextStyle::Dim, text);
+        self.push_styled(
+            format_args!(
+                "\x1b[{};{}m",
+                style::Bold::ATTR,
+                style::Underline::ATTR
+            ),
+            heading,
+        );
     }
 
     fn push_error(&mut self, text: &str) {
-        self.push_styled(TextStyle::Error, text);
+        self.push_styled(
+            format_args!("\x1b[{};{}m", fg::Red::ATTR, style::Bold::ATTR),
+            text,
+        );
     }
 
     fn newline(&mut self) {
@@ -95,45 +124,13 @@ impl StyledWriter {
     }
 
     fn finish(self) -> RenderedText {
-        RenderedText {
-            plain: self.plain,
-            colored: self.colored,
-        }
+        RenderedText::styled(self.plain, self.styled)
     }
 }
 
 fn write_formatted(buffer: &mut String, args: fmt::Arguments<'_>) {
     if fmt::write(buffer, args).is_err() {
         // String::write_fmt is infallible.
-    }
-}
-
-fn push_style_prefix(output: &mut String, text_style: TextStyle) {
-    match text_style {
-        TextStyle::Heading => write_formatted(
-            output,
-            format_args!(
-                "\x1b[{};{}m",
-                fg::Yellow::ATTR,
-                style::Bold::ATTR
-            ),
-        ),
-        TextStyle::Syntax => {
-            write_formatted(
-                output,
-                format_args!("\x1b[{}m", fg::Green::ATTR),
-            );
-        }
-        TextStyle::Dim => {
-            write_formatted(
-                output,
-                format_args!("\x1b[{}m", style::Dim::ATTR),
-            );
-        }
-        TextStyle::Error => write_formatted(
-            output,
-            format_args!("\x1b[{};{}m", fg::Red::ATTR, style::Bold::ATTR),
-        ),
     }
 }
 
@@ -182,6 +179,11 @@ pub fn render_help(scope: &ResolvedScope<'_>) -> RenderedText {
         .collect_subcommand_groups(&mut subcommand_groups);
 
     write_usage_line(&mut writer, scope);
+    render_command_sections(
+        &mut writer,
+        &subcommand_groups,
+        include_completion,
+    );
 
     let mut positional_specs = Vec::new();
     command
@@ -192,12 +194,7 @@ pub fn render_help(scope: &ResolvedScope<'_>) -> RenderedText {
         .filter(|spec| !spec.value.hidden)
         .map(positional_row)
         .collect();
-    if !positional_rows.is_empty() {
-        writer.newline();
-        writer.push_heading("Arguments:");
-        writer.newline();
-        write_rows(&mut writer, &positional_rows);
-    }
+    write_section(&mut writer, "Arguments:", &positional_rows);
 
     let mut ungrouped_options = Vec::new();
     let mut grouped_sections: Vec<OptionSection> = Vec::new();
@@ -247,25 +244,15 @@ pub fn render_help(scope: &ResolvedScope<'_>) -> RenderedText {
         });
     }
 
-    writer.newline();
-    writer.push_heading("Options:");
-    writer.newline();
-    write_rows(&mut writer, &ungrouped_options);
+    write_section(&mut writer, "Options:", &ungrouped_options);
 
     for section in grouped_sections {
-        if !section.rows.is_empty() {
-            writer.newline();
-            writer.push_heading(&format!("{}:", section.heading));
-            writer.newline();
-            write_rows(&mut writer, &section.rows);
-        }
+        write_section(
+            &mut writer,
+            &format!("{}:", section.heading),
+            &section.rows,
+        );
     }
-
-    render_command_sections(
-        &mut writer,
-        &subcommand_groups,
-        include_completion,
-    );
 
     writer.finish()
 }
@@ -303,7 +290,7 @@ fn write_rows(writer: &mut StyledWriter, rows: &[HelpRow]) {
         rows.iter().map(|row| row.syntax.width()).max().unwrap_or(0);
     for row in rows {
         writer.push_plain(ROW_INDENT);
-        writer.push_syntax(&row.syntax);
+        writer.push_plain(&row.syntax);
 
         if !row.description.is_empty() || !row.metadata.is_empty() {
             let padding = max_syntax_width
@@ -322,12 +309,26 @@ fn write_rows(writer: &mut StyledWriter, rows: &[HelpRow]) {
                 if needs_space {
                     writer.push_plain(" ");
                 }
-                writer.push_dim(tag);
+                writer.push_plain(tag);
                 needs_space = true;
             }
         }
         writer.newline();
     }
+}
+
+fn write_section(
+    writer: &mut StyledWriter,
+    heading: &str,
+    rows: &[HelpRow],
+) {
+    if rows.is_empty() {
+        return;
+    }
+    writer.newline();
+    writer.push_heading(heading);
+    writer.newline();
+    write_rows(writer, rows);
 }
 
 fn render_command_sections(
@@ -337,10 +338,7 @@ fn render_command_sections(
 ) {
     if groups.is_empty() {
         if include_completion {
-            writer.newline();
-            writer.push_heading("Commands:");
-            writer.newline();
-            write_rows(writer, &[completion_help_row()]);
+            write_section(writer, "Commands:", &[completion_help_row()]);
         }
         return;
     }
@@ -353,20 +351,15 @@ fn render_command_sections(
         if include_completion && !has_named_groups && is_last {
             rows.push(completion_help_row());
         }
-        if rows.is_empty() {
-            continue;
-        }
-        writer.newline();
         let heading = group.heading.unwrap_or("Commands");
-        writer.push_heading(&format!("{heading}:"));
-        writer.newline();
-        write_rows(writer, &rows);
+        write_section(writer, &format!("{heading}:"), &rows);
     }
     if include_completion && has_named_groups {
-        writer.newline();
-        writer.push_heading("Shell integration:");
-        writer.newline();
-        write_rows(writer, &[completion_help_row()]);
+        write_section(
+            writer,
+            "Shell integration:",
+            &[completion_help_row()],
+        );
     }
 }
 

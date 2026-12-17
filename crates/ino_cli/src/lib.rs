@@ -1463,32 +1463,21 @@ enum ExitStream {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EarlyExit {
     stream: ExitStream,
-    plain: String,
-    colored: Option<String>,
+    text: RenderedText,
 }
 
 impl EarlyExit {
-    pub(crate) fn stdout(plain: String) -> Self {
+    pub(crate) fn stdout(text: impl Into<RenderedText>) -> Self {
         Self {
             stream: ExitStream::Stdout,
-            plain,
-            colored: None,
+            text: text.into(),
         }
     }
 
-    pub(crate) fn stdout_styled(rendered: RenderedText) -> Self {
-        Self {
-            stream: ExitStream::Stdout,
-            plain: rendered.plain,
-            colored: Some(rendered.colored),
-        }
-    }
-
-    pub(crate) fn stderr_styled(rendered: RenderedText) -> Self {
+    pub(crate) fn stderr(text: RenderedText) -> Self {
         Self {
             stream: ExitStream::Stderr,
-            plain: rendered.plain,
-            colored: Some(rendered.colored),
+            text,
         }
     }
 
@@ -1509,15 +1498,7 @@ impl EarlyExit {
 
     /// Plain unstyled message text, suitable for assertions and logs.
     pub fn message(&self) -> &str {
-        &self.plain
-    }
-
-    fn rendered_text(&self, has_colors: bool) -> &str {
-        if has_colors {
-            self.colored.as_deref().unwrap_or(&self.plain)
-        } else {
-            &self.plain
-        }
+        self.text.message()
     }
 
     /// Write the message to the appropriate stream and return its [`ExitCode`].
@@ -1525,12 +1506,12 @@ impl EarlyExit {
         let write_result = match self.stream {
             ExitStream::Stdout => {
                 let handle = stdout();
-                let text = self.rendered_text(handle.has_colors());
+                let text = self.text.styled_or_plain(handle.has_colors());
                 handle.lock().write_all(text.as_bytes())
             }
             ExitStream::Stderr => {
                 let handle = stderr();
-                let text = self.rendered_text(handle.has_colors());
+                let text = self.text.styled_or_plain(handle.has_colors());
                 handle.lock().write_all(text.as_bytes())
             }
         };
@@ -1557,7 +1538,7 @@ impl<T> Command<T> {
         messages: &[String],
         scope: Option<&ResolvedScope<'_>>,
     ) -> EarlyExit {
-        EarlyExit::stderr_styled(help::render_error(
+        EarlyExit::stderr(help::render_error(
             messages,
             scope,
             self.spec.name,
@@ -1737,7 +1718,7 @@ where
                 })
             }
             Ok(ParseOutcome::Help(scope)) => {
-                Err(EarlyExit::stdout_styled(help::render_help(&scope)))
+                Err(EarlyExit::stdout(help::render_help(&scope)))
             }
             Ok(ParseOutcome::Version { name, version }) => {
                 Err(EarlyExit::stdout(format!("{name} {version}\n")))
