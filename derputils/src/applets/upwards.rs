@@ -76,7 +76,8 @@ fn find_toplevel(cwd: &Path) -> eros::Result<Option<PathBuf>> {
 }
 
 fn is_git_toplevel(directory: &Path) -> io::Result<bool> {
-    const BARE_REPO_REQUIRED_ENTRIES: [&str; 3] = ["HEAD", "objects", "refs"];
+    const BARE_REPO_REQUIRED_ENTRIES: [&str; 3] =
+        ["HEAD", "objects", "refs"];
 
     if directory.join(".git").try_exists_no_traverse()? {
         return Ok(true);
