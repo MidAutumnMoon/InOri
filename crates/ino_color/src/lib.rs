@@ -29,11 +29,12 @@ use std::sync::LazyLock;
 /// Check whether ANSI color should be enabled.
 ///
 /// This implements <https://force-color.org/> and
-/// <https://bixense.com/clicolors>.
+/// <https://bixense.com/clicolors>, with `TERM=dumb` disabling
+/// automatic color. Empty environment variables are treated as unset.
 ///
 /// Environment variables are read **once** at first use and cached.
 /// Runtime changes to `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR_FORCE`,
-/// or `CLICOLOR` after that point will not be reflected.
+/// `CLICOLOR`, or `TERM` after that point will not be reflected.
 ///
 /// This trait has a blanket impl for all [`IsTerminal`] types;
 /// it cannot be implemented manually.
@@ -41,51 +42,53 @@ pub trait HasColors: IsTerminal {
     fn has_colors(&self) -> bool;
 }
 
-struct EnvSet {
-    no_color: bool,
-    force_color: bool,
-    clicolor_force: bool,
-    /// `None` = not set, `Some(true)` = `1`, `Some(false)` = `0`.
-    clicolor: Option<bool>,
+#[derive(Clone, Copy)]
+enum ColorMode {
+    Always,
+    Never,
+    Auto,
 }
 
-static ENV_SET: LazyLock<EnvSet> = LazyLock::new(|| {
-    EnvSet {
-        // NO_COLOR is presence-based per its own spec.
-        no_color: std::env::var_os("NO_COLOR").is_some(),
-        // FORCE_COLOR: present and non-empty → force color.
-        // Per <https://force-color.org/>.
-        force_color: std::env::var_os("FORCE_COLOR")
-            .is_some_and(|value| !value.is_empty()),
-        clicolor_force: std::env::var("CLICOLOR_FORCE")
-            .is_ok_and(|value| value != "0"),
-        clicolor: match std::env::var("CLICOLOR").as_deref() {
-            Ok("1") => Some(true),
-            Ok("0") => Some(false),
-            _ => None,
-        },
+impl ColorMode {
+    fn from_env() -> Self {
+        let non_empty_env = |name: &str| {
+            std::env::var_os(name).filter(|value| !value.is_empty())
+        };
+
+        // Priority: FORCE_COLOR > NO_COLOR > CLICOLOR_FORCE
+        // > CLICOLOR > TERM > tty.
+        // FORCE_COLOR overrides everything per force-color.org.
+        if non_empty_env("FORCE_COLOR").is_some() {
+            return Self::Always;
+        }
+        if non_empty_env("NO_COLOR").is_some() {
+            return Self::Never;
+        }
+        if non_empty_env("CLICOLOR_FORCE")
+            .is_some_and(|value| value != "0")
+        {
+            return Self::Always;
+        }
+        if non_empty_env("CLICOLOR").is_some_and(|value| value == "0")
+            || std::env::var_os("TERM")
+                .is_some_and(|value| value == "dumb")
+        {
+            return Self::Never;
+        }
+        Self::Auto
     }
-});
+}
+
+static COLOR_MODE: LazyLock<ColorMode> =
+    LazyLock::new(ColorMode::from_env);
 
 impl<T: IsTerminal> HasColors for T {
     #[inline]
     fn has_colors(&self) -> bool {
-        // Priority: FORCE_COLOR > NO_COLOR > CLICOLOR_FORCE
-        // > CLICOLOR > default (tty).
-        // FORCE_COLOR overrides everything per force-color.org.
-        if ENV_SET.force_color {
-            return true;
-        }
-        if ENV_SET.no_color {
-            return false;
-        }
-        if ENV_SET.clicolor_force {
-            return true;
-        }
-        // CLICOLOR=0 disables; CLICOLOR=1 or unset → tty.
-        match ENV_SET.clicolor {
-            Some(false) => false,
-            _ => self.is_terminal(),
+        match *COLOR_MODE {
+            ColorMode::Always => true,
+            ColorMode::Never => false,
+            ColorMode::Auto => self.is_terminal(),
         }
     }
 }
