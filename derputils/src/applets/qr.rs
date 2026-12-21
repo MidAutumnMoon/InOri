@@ -68,11 +68,11 @@ fn read_clipboard() -> eros::Result<String> {
 }
 
 fn read_stdin() -> eros::Result<String> {
-    use std::io::read_to_string;
-    use std::io::stdin;
+    use std::io;
+
     debug!("data source is stdin");
     // Blocks until EOF, so the user can type a message and press Ctrl-D.
-    Ok(read_to_string(stdin().lock())
+    Ok(io::read_to_string(io::stdin().lock())
         .context("Unable to read from stdin")?)
 }
 
@@ -92,8 +92,10 @@ fn render_svg(data: &str) -> eros::Result<String> {
 /// Temp files are intentionally left behind. `UUIDv7` names avoid
 /// collisions and sort nicely.
 fn write_tempfile(svg: &str) -> eros::Result<PathBuf> {
+    use std::env;
+
     let filename = format!("{NAME}:{}.svg", uuid::Uuid::now_v7());
-    let path = std::env::temp_dir().join(filename);
+    let path = env::temp_dir().join(filename);
     fs_err::write(&path, svg)?;
     Ok(path)
 }

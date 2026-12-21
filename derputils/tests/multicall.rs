@@ -6,12 +6,13 @@
 )]
 
 use std::process::Command;
+use std::process::Output;
 
 use assert_fs::TempDir;
 use assert_fs::prelude::*;
 use fs_err::os::unix::fs::symlink;
 
-fn via_symlink(name: &str, args: &[&str]) -> std::process::Output {
+fn via_symlink(name: &str, args: &[&str]) -> Output {
     let tmp = TempDir::new().unwrap();
     let link = tmp.child(name);
     symlink(env!("CARGO_BIN_EXE_derputils"), link.path()).unwrap();

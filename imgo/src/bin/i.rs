@@ -118,7 +118,9 @@ fn cli() -> Command<CliOpts> {
         }));
 
     Command::new("i")
-        .about("Content-aware image planning, review, and batch conversion.")
+        .about(
+            "Content-aware image planning, review, and batch conversion.",
+        )
         .version(env!("CARGO_PKG_VERSION"))
         .completion_command()
         .parser(
@@ -200,6 +202,8 @@ fn run() -> eros::Result<()> {
 #[cfg(test)]
 #[expect(clippy::unwrap_used, clippy::panic, reason = "test assertions")]
 mod tests {
+    use std::path::PathBuf;
+
     use imgo::transcoder::avif::Chroma;
 
     use super::*;
@@ -213,7 +217,7 @@ mod tests {
         let CliOpts::Plan(options) = parse(&["plan"]).unwrap() else {
             panic!("expected the plan command");
         };
-        assert_eq!(options.workspace, std::path::PathBuf::from("."));
+        assert_eq!(options.workspace, PathBuf::from("."));
         assert!(options.output.is_none());
         assert!(!options.force);
     }
@@ -224,15 +228,12 @@ mod tests {
         else {
             panic!("expected the run command");
         };
-        assert_eq!(explicit.plan, std::path::PathBuf::from("foo.json"));
+        assert_eq!(explicit.plan, PathBuf::from("foo.json"));
 
         let CliOpts::Run(defaulted) = parse(&["run"]).unwrap() else {
             panic!("expected the run command");
         };
-        assert_eq!(
-            defaulted.plan,
-            std::path::PathBuf::from("imgo-plan.json")
-        );
+        assert_eq!(defaulted.plan, PathBuf::from("imgo-plan.json"));
     }
 
     #[test]
@@ -247,7 +248,7 @@ mod tests {
         assert_eq!(transcoder.chroma, Chroma::Yuv420);
         assert_eq!(
             shared.manual_selection,
-            Some(vec![std::path::PathBuf::from("page.png")])
+            Some(vec![PathBuf::from("page.png")])
         );
 
         let CliOpts::Jxl {

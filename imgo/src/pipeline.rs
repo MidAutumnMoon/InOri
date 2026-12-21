@@ -284,10 +284,13 @@ fn collect_for(
     shared: &SharedOpts,
     input_formats: &[ImageFormat],
 ) -> eros::Result<(PathBuf, Vec<Image>)> {
-    let workspace = shared.workspace.clone().map_or_else(
-        std::env::current_dir,
-        Ok::<PathBuf, std::io::Error>,
-    )?;
+    use std::env;
+    use std::io;
+
+    let workspace = shared
+        .workspace
+        .clone()
+        .map_or_else(env::current_dir, Ok::<PathBuf, io::Error>)?;
     let workspace =
         fs_err::canonicalize(&workspace).context("resolve workspace")?;
 

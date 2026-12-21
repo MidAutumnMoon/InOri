@@ -8,12 +8,14 @@
     reason = "Tests"
 )]
 
+use std::process::Command;
+use std::process::Output;
+
 use assert_fs::TempDir;
 use assert_fs::fixture::ChildPath;
 use assert_fs::prelude::*;
-use std::process::Command;
 
-fn upwards() -> std::process::Output {
+fn upwards() -> Output {
     Command::new(env!("CARGO_BIN_EXE_derputils"))
         .arg("upwards")
         .env_remove("RUST_LOG")
@@ -33,14 +35,16 @@ fn plant_git_files(git_dir: &ChildPath) {
 
 #[test]
 fn output_iff_exit_success() {
+    use std::env;
+
     // The applet reads the CWD, so the whole journey runs from one test
     // to keep the process-wide CWD transitions race-free.
-    let original = std::env::current_dir().unwrap();
+    let original = env::current_dir().unwrap();
     let top = TempDir::new().unwrap();
 
     let plain = top.child("plain");
     plain.create_dir_all().unwrap();
-    std::env::set_current_dir(plain.path()).unwrap();
+    env::set_current_dir(plain.path()).unwrap();
     let not_found = upwards();
     assert_eq!(not_found.status.code(), Some(1));
     assert_eq!(not_found.stdout, Vec::<u8>::new());
@@ -50,7 +54,7 @@ fn output_iff_exit_success() {
     plant_git_files(&repo.child(".git"));
     let nested = repo.child("deep/nested");
     nested.create_dir_all().unwrap();
-    std::env::set_current_dir(nested.path()).unwrap();
+    env::set_current_dir(nested.path()).unwrap();
     let found = upwards();
     assert!(found.status.success());
     assert_eq!(
@@ -58,5 +62,5 @@ fn output_iff_exit_success() {
         format!("{}\n", repo.path().display())
     );
 
-    std::env::set_current_dir(original).unwrap();
+    env::set_current_dir(original).unwrap();
 }

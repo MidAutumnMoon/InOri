@@ -11,12 +11,13 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::process::Output;
 
 use assert_fs::TempDir;
 use assert_fs::prelude::*;
 use fs_err::os::unix::fs::symlink;
 
-fn hops(program: &Path) -> std::process::Output {
+fn hops(program: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_derputils"))
         .args(["hops"])
         .arg(program)

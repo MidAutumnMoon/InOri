@@ -417,6 +417,8 @@ mod tests {
 
     #[test]
     fn gilbert_is_permutation() {
+        use std::collections::HashSet;
+
         for (width, height) in [
             (1, 1),
             (2, 2),
@@ -433,7 +435,7 @@ mod tests {
                 (width as usize) * (height as usize),
                 "{width}x{height}"
             );
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             for &idx in &points {
                 assert!(
                     idx < points.len(),
@@ -538,6 +540,8 @@ mod tests {
 
     #[test]
     fn roundtrip() {
+        use std::io::Cursor;
+
         use image::ImageBuffer;
         use image::Rgba;
 
@@ -599,7 +603,7 @@ mod tests {
                 }
                 let mut scrambled = orig_img.clone();
                 scramble_image(&mut scrambled, key, true).unwrap();
-                let mut png_bytes = std::io::Cursor::new(Vec::new());
+                let mut png_bytes = Cursor::new(Vec::new());
                 scrambled
                     .write_to(&mut png_bytes, image::ImageFormat::Png)
                     .unwrap();

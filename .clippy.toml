@@ -1,7 +1,3 @@
-absolute-paths-allowed-crates = [
-    "std",
-]
-
 disallowed-methods = [
     # std::fs functions
     { path = "std::fs::canonicalize", replacement = "fs_err::canonicalize" },

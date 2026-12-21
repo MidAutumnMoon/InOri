@@ -1607,13 +1607,15 @@ where
 
     /// Parse arguments from `std::env::args_os()`.
     pub fn parse_process(&self) -> Result<T, EarlyExit> {
-        let mut environment_args = std::env::args_os();
+        use std::env;
+
+        let mut environment_args = env::args_os();
         let argv0 = environment_args
             .next()
             .unwrap_or_else(|| OsString::from(self.spec.name));
         let raw_args: Vec<OsString> = environment_args.collect();
 
-        if let Some(shell_value) = std::env::var_os(COMPLETION_ENV_VAR)
+        if let Some(shell_value) = env::var_os(COMPLETION_ENV_VAR)
             && let Ok(shell) = Shell::parse(&shell_value)
         {
             let candidates = self.complete(argv0, raw_args);
@@ -1688,14 +1690,16 @@ where
 
     /// Parse `std::env::args_os()` or emit diagnostics and exit the process.
     pub fn parse_or_exit(&self) -> T {
+        use std::process;
+
         match self.parse_process() {
             Ok(value) => value,
             Err(early_exit) => {
                 let exit_code = early_exit.emit();
                 if exit_code == ExitCode::SUCCESS {
-                    std::process::exit(0);
+                    process::exit(0);
                 }
-                std::process::exit(1);
+                process::exit(1);
             }
         }
     }

@@ -95,9 +95,11 @@ impl<'command> ScopeStack<'command> {
         &self,
         depth: usize,
     ) -> impl Iterator<Item = &'command CommandSpec> {
+        use std::iter;
+
         depth.checked_sub(1).into_iter().flat_map(
             |nested_ancestor_count| {
-                std::iter::once(self.root.command).chain(
+                iter::once(self.root.command).chain(
                     self.nested
                         .iter()
                         .take(nested_ancestor_count)
@@ -112,13 +114,15 @@ impl<'command> ScopeStack<'command> {
     }
 
     fn resolved_scope(&self, depth: usize) -> ResolvedScope<'command> {
+        use std::iter;
+
         let frame = if depth == ROOT_SCOPE_DEPTH {
             &self.root
         } else {
             self.nested.get(depth - 1).unwrap_or(&self.root)
         };
         let skip_root = self.skip_root_in_path && depth > ROOT_SCOPE_DEPTH;
-        let path = std::iter::once(&self.root)
+        let path = iter::once(&self.root)
             .chain(self.nested.iter())
             .take(depth + 1)
             .skip(usize::from(skip_root))
@@ -380,8 +384,10 @@ impl<'command, 'args> ScopeCursor<'command, 'args> {
         long_body: &[u8],
         state: &mut WalkState<'command>,
     ) {
+        use std::str;
+
         let (name_bytes, equals_value) = split_at_equals(long_body);
-        let Ok(long_name) = std::str::from_utf8(name_bytes) else {
+        let Ok(long_name) = str::from_utf8(name_bytes) else {
             state.errors.push(format!(
                 "unknown option `{}`",
                 token.to_string_lossy()
@@ -447,6 +453,8 @@ impl<'command, 'args> ScopeCursor<'command, 'args> {
         short_body: &[u8],
         state: &mut WalkState<'command>,
     ) {
+        use std::str;
+
         if is_unrecognized_negative_number(short_body, &self.specs) {
             state.positional_tokens.push(PositionalToken {
                 raw: token.to_os_string(),
@@ -455,7 +463,7 @@ impl<'command, 'args> ScopeCursor<'command, 'args> {
             return;
         }
 
-        let Ok(cluster) = std::str::from_utf8(short_body) else {
+        let Ok(cluster) = str::from_utf8(short_body) else {
             state.errors.push(format!(
                 "unknown flag `{}`",
                 token.to_string_lossy()

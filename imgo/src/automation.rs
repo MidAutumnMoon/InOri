@@ -346,6 +346,8 @@ pub fn create_plan(options: &PlanOpts) -> eros::Result<PathBuf> {
 /// Returns an error when the plan is invalid or stale, preflight detects a
 /// conflict, a tool is missing, or one or more image jobs fail.
 pub fn run_plan(options: &RunOpts) -> eros::Result<()> {
+    use std::collections::btree_map::Entry;
+
     let plan = Plan::read(&options.plan)?;
     plan.validate()?;
     plan.validate_source_metadata()?;
@@ -357,13 +359,11 @@ pub fn run_plan(options: &RunOpts) -> eros::Result<()> {
     let mut jobs = Vec::new();
     for group in &plan.groups {
         let recipe = match selected_recipes.entry(&group.selected_recipe) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
+            Entry::Vacant(entry) => {
                 let recipe = Arc::new(plan.recipe(entry.key())?.clone());
                 Arc::clone(entry.insert(recipe))
             }
-            std::collections::btree_map::Entry::Occupied(entry) => {
-                Arc::clone(entry.get())
-            }
+            Entry::Occupied(entry) => Arc::clone(entry.get()),
         };
         for file in &group.files {
             let path = plan.workspace.join(&file.path);
@@ -444,10 +444,12 @@ fn validate_review_target(
 }
 
 fn resolve_output_path(path: &Path) -> eros::Result<PathBuf> {
+    use std::env;
+
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir()?.join(path)
+        env::current_dir()?.join(path)
     };
     let mut normalized = PathBuf::new();
     for component in absolute.components() {
@@ -748,6 +750,8 @@ impl Plan {
         review_directory: PathBuf,
         analysis: Vec<AnalyzedImage>,
     ) -> eros::Result<Self> {
+        use std::collections::btree_map::Entry;
+
         let mut grouped: BTreeMap<GroupKey, Vec<AnalyzedImage>> =
             BTreeMap::new();
         for image in analysis {
@@ -775,12 +779,10 @@ impl Plan {
             let recommendation = recipes_for_group(key, metrics);
             for (name, recipe) in recommendation.recipes {
                 match recipes.entry(name) {
-                    std::collections::btree_map::Entry::Vacant(entry) => {
+                    Entry::Vacant(entry) => {
                         entry.insert(recipe);
                     }
-                    std::collections::btree_map::Entry::Occupied(
-                        entry,
-                    ) => {
+                    Entry::Occupied(entry) => {
                         eros::ensure!(
                             entry.get() == &recipe,
                             "recipe name {} has conflicting definitions",
@@ -1016,7 +1018,9 @@ impl PlanGroup {
     }
 
     fn recipe_names(&self) -> impl Iterator<Item = &String> {
-        std::iter::once(&self.selected_recipe).chain(
+        use std::iter;
+
+        iter::once(&self.selected_recipe).chain(
             self.candidate_recipes
                 .iter()
                 .filter(|name| *name != &self.selected_recipe),
@@ -1204,7 +1208,9 @@ fn recipes_for_group(
         {
             let bilevel_name = "clean-scan-jxl".to_owned();
             if key.content == ContentClass::DegradedScan {
-                let previous = std::mem::replace(
+                use std::mem;
+
+                let previous = mem::replace(
                     &mut recommendation.selected,
                     bilevel_name.clone(),
                 );
@@ -1576,8 +1582,9 @@ fn analysis_progress(
 }
 
 fn default_analysis_jobs() -> NonZeroU64 {
-    let available =
-        std::thread::available_parallelism().map_or(1, usize::from);
+    use std::thread;
+
+    let available = thread::available_parallelism().map_or(1, usize::from);
     let selected = u64::try_from(available.clamp(1, 4)).unwrap_or(1);
     #[expect(
         clippy::unwrap_used,

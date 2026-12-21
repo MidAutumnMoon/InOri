@@ -5,6 +5,8 @@
 //! the kernel; a missing start path is an error.
 
 use std::collections::HashSet;
+use std::fmt;
+use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -61,9 +63,11 @@ pub fn run(program: &str) -> eros::Result<ExitCode> {
 /// Directories are skipped even though they pass the executable check.
 /// Returns `None` when `$PATH` is unset or nothing matches.
 fn find_in_path(program: &str) -> Option<PathBuf> {
-    let env_path = std::env::var_os("PATH")?;
+    use std::env;
 
-    std::env::split_paths(&env_path)
+    let env_path = env::var_os("PATH")?;
+
+    env::split_paths(&env_path)
         .map(|dir| dir.join(program))
         .find(|candidate| {
             trace!(?candidate, "Looking into");
@@ -79,10 +83,12 @@ struct AbsolutePath(PathBuf);
 
 impl AbsolutePath {
     fn resolve(path: &Path) -> eros::Result<Self> {
+        use std::env;
+
         let absolute = if path.is_absolute() {
             path.to_owned()
         } else {
-            std::env::current_dir()
+            env::current_dir()
                 .context("Unable to determine current directory")?
                 .join(path)
         };
@@ -119,7 +125,7 @@ impl AbsolutePath {
         self.0.is_symlink()
     }
 
-    fn read_link(&self) -> std::io::Result<PathBuf> {
+    fn read_link(&self) -> io::Result<PathBuf> {
         fs_err::read_link(&self.0)
     }
 }
@@ -130,8 +136,8 @@ impl AsRef<Path> for AbsolutePath {
     }
 }
 
-impl std::fmt::Display for AbsolutePath {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for AbsolutePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0.display())
     }
 }
@@ -354,6 +360,8 @@ mod test {
 
     #[test]
     fn path_lookup_skips_directories() {
+        use std::env;
+        use std::fs::Permissions;
         use std::os::unix::fs::PermissionsExt as _;
 
         let tmp = TempDir::new().unwrap();
@@ -364,14 +372,14 @@ mod test {
         real_prog.write_str("ELF").unwrap();
         fs_err::set_permissions(
             real_prog.path(),
-            std::fs::Permissions::from_mode(0o755),
+            Permissions::from_mode(0o755),
         )
         .unwrap();
 
         // SAFETY: no other test in this binary reads `$PATH`; the only
         // reader, `find_in_path`, is driven by this test exclusively.
         unsafe {
-            std::env::set_var("PATH", fakebin.path());
+            env::set_var("PATH", fakebin.path());
         }
         assert_eq!(find_in_path("prog"), None);
 
@@ -382,7 +390,7 @@ mod test {
         );
         // SAFETY: see above.
         unsafe {
-            std::env::set_var("PATH", both);
+            env::set_var("PATH", both);
         }
         assert_eq!(
             find_in_path("prog"),

@@ -152,7 +152,9 @@ impl CommandSpec {
     pub fn name_and_aliases(
         &self,
     ) -> impl Iterator<Item = &'static str> + '_ {
-        std::iter::once(self.name).chain(self.aliases.iter().copied())
+        use std::iter;
+
+        iter::once(self.name).chain(self.aliases.iter().copied())
     }
 
     pub fn root_commands<'command>(

@@ -6,6 +6,7 @@
     reason = "Tests"
 )]
 
+use std::path::Path;
 use std::path::PathBuf;
 
 use assert_fs::prelude::*;
@@ -37,7 +38,7 @@ impl Layout {
         Self { version, dir }
     }
 
-    fn path(&self) -> &std::path::Path {
+    fn path(&self) -> &Path {
         self.dir.path()
     }
 
@@ -102,7 +103,7 @@ impl Layout {
     }
 }
 
-fn assert_file_matches(path: &std::path::Path, expected: &[u8]) {
+fn assert_file_matches(path: &Path, expected: &[u8]) {
     let actual = fs_err::read(path).unwrap_or_else(|err| {
         panic!("expected file {} to exist: {err}", path.display())
     });
@@ -114,7 +115,7 @@ fn assert_file_matches(path: &std::path::Path, expected: &[u8]) {
     );
 }
 
-fn assert_file_not_exists(path: &std::path::Path) {
+fn assert_file_not_exists(path: &Path) {
     assert!(
         !fs_err::exists(path).unwrap(),
         "file should not exist: {}",
@@ -122,10 +123,12 @@ fn assert_file_not_exists(path: &std::path::Path) {
     );
 }
 
-fn run_main_program(dir: &std::path::Path, mode: &str) {
+fn run_main_program(dir: &Path, mode: &str) {
+    use std::process::Command;
+
     let exe_path = std::env!("CARGO_BIN_EXE_rpgdemake");
 
-    let status = std::process::Command::new(exe_path)
+    let status = Command::new(exe_path)
         .arg(dir)
         .arg("--mode")
         .arg(mode)

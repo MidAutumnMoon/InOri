@@ -84,8 +84,10 @@ impl Meta for Tomato {
     }
 
     fn default_jobs(&self) -> NonZeroU64 {
-        let count = std::thread::available_parallelism()
-            .map_or(1_usize, usize::from);
+        use std::thread;
+
+        let count =
+            thread::available_parallelism().map_or(1_usize, usize::from);
         #[expect(
             clippy::unwrap_used,
             reason = "`count` is clamped to >= 1 before `NonZeroU64::new`"
