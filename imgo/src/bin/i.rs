@@ -24,6 +24,7 @@ use imgo::transcoder::tomato::Tomato;
 use imgo::transcoder::tomato::cli as tomato_cli;
 use ino_cli as cli;
 use ino_cli::Command;
+use ino_cli::Subcommands;
 use rlimit::Resource;
 use tracing::warn;
 
@@ -64,65 +65,68 @@ enum CliOpts {
 
 #[must_use]
 fn cli() -> Command<CliOpts> {
+    let plan = Command::new("plan")
+        .about(
+            "Phase 1: classify, encode review candidates, then stop for \
+             selection.",
+        )
+        .parser(plan_cli().map(CliOpts::Plan));
+    let run = Command::new("run")
+        .about(
+            "Phase 2: apply selected recipes, reusing reviewed \
+             representative bytes.",
+        )
+        .parser(run_cli().map(CliOpts::Run));
+    let avif = Command::new(('a', "avif"))
+        .about("Directly encode discovered pictures to AVIF.")
+        .parser(cli::fields!(CliOpts::Avif {
+            transcoder: avif_cli(),
+            shared: shared_cli(),
+        }));
+    let jxl = Command::new(('j', "jxl"))
+        .about(
+            "Directly encode discovered pictures to mathematically \
+             lossless JXL.",
+        )
+        .parser(cli::fields!(CliOpts::Jxl {
+            transcoder: jxl_cli(),
+            shared: shared_cli(),
+        }));
+    let denoise = Command::new(('d', "denoise"))
+        .about("Apply one `ImageMagick` denoise operation and emit PNG.")
+        .parser(cli::fields!(CliOpts::Denoise {
+            transcoder: denoise_cli(),
+            shared: shared_cli(),
+        }));
+    let clean_scan = Command::new(('c', "clean-scan"))
+        .about(
+            "Convert near-bilevel manga scans to 2-bit Floyd-Steinberg \
+             PNG. Color pages are skipped.",
+        )
+        .parser(cli::fields!(CliOpts::CleanScan {
+            transcoder: clean_scan_cli(),
+            shared: shared_cli(),
+        }));
+    let tomato = Command::new(('t', "tomato"))
+        .about(
+            "番茄图: scramble/descramble via a Gilbert-curve pixel \
+             permutation.",
+        )
+        .parser(cli::fields!(CliOpts::Tomato {
+            tomato: tomato_cli(),
+            shared: shared_cli(),
+        }));
+
     Command::new("i")
         .about("Content-aware image planning, review, and batch conversion.")
         .version(env!("CARGO_PKG_VERSION"))
         .completion_command()
-        .parser(cli::subcommands([
-            Command::new("plan")
-                .about(
-                    "Phase 1: classify, encode review candidates, then stop \
-                     for selection.",
-                )
-                .parser(plan_cli().map(CliOpts::Plan)),
-            Command::new("run")
-                .about(
-                    "Phase 2: apply selected recipes, reusing reviewed \
-                     representative bytes.",
-                )
-                .parser(run_cli().map(CliOpts::Run)),
-            Command::new(('a', "avif"))
-                .about("Directly encode discovered pictures to AVIF.")
-                .parser(cli::fields!(CliOpts::Avif {
-                    transcoder: avif_cli(),
-                    shared: shared_cli(),
-                })),
-            Command::new(('j', "jxl"))
-                .about(
-                    "Directly encode discovered pictures to mathematically \
-                     lossless JXL.",
-                )
-                .parser(cli::fields!(CliOpts::Jxl {
-                    transcoder: jxl_cli(),
-                    shared: shared_cli(),
-                })),
-            Command::new(('d', "denoise"))
-                .about(
-                    "Apply one `ImageMagick` denoise operation and emit PNG.",
-                )
-                .parser(cli::fields!(CliOpts::Denoise {
-                    transcoder: denoise_cli(),
-                    shared: shared_cli(),
-                })),
-            Command::new(('c', "clean-scan"))
-                .about(
-                    "Convert near-bilevel manga scans to 2-bit \
-                     Floyd-Steinberg PNG. Color pages are skipped.",
-                )
-                .parser(cli::fields!(CliOpts::CleanScan {
-                    transcoder: clean_scan_cli(),
-                    shared: shared_cli(),
-                })),
-            Command::new(('t', "tomato"))
-                .about(
-                    "番茄图: scramble/descramble via a Gilbert-curve pixel \
-                     permutation.",
-                )
-                .parser(cli::fields!(CliOpts::Tomato {
-                    tomato: tomato_cli(),
-                    shared: shared_cli(),
-                })),
-        ]))
+        .parser(
+            Subcommands::new()
+                .group("Automation", [plan, run])
+                .group("Manual", [avif, jxl, denoise, clean_scan])
+                .group("Utility", [tomato]),
+        )
 }
 
 fn main() -> ExitCode {
