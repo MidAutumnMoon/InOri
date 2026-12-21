@@ -39,9 +39,7 @@ use crate::schema::CommandSpec;
 use crate::schema::Completer;
 use crate::schema::DashDashMode;
 use crate::schema::DecodeErrors;
-use crate::schema::FlagEnv;
 use crate::schema::FlagSpec;
-use crate::schema::MatchedValue;
 use crate::schema::OptionSpec;
 use crate::schema::PositionalSpec;
 use crate::schema::RawMatches;
@@ -50,7 +48,7 @@ use crate::schema::Schema;
 use crate::schema::SubcommandsSpec;
 use crate::schema::ValueSpec;
 
-/// Typed value parsed from an option, positional argument, or environment variable.
+/// Typed value parsed from an option or positional argument.
 pub trait Value: Sized + 'static {
     /// Parse a raw token; return an error describing what was expected without repeating the rejected value.
     fn parse(raw: &OsStr) -> Result<Self, String>;
@@ -574,7 +572,6 @@ pub fn flag(name: impl Into<OptionName>) -> Flag<bool, Defaulted> {
         name: name.into(),
         visible_aliases: Vec::new(),
         hidden_aliases: Vec::new(),
-        env: None,
         help: None,
         required: false,
         repeatable: false,
@@ -594,20 +591,6 @@ impl<T, A> Flag<T, A> {
     #[must_use]
     pub fn help(mut self, text: impl Into<String>) -> Self {
         self.spec.help = Some(text.into());
-        self
-    }
-
-    /// Fallback to an environment variable parsed as boolean (`1`/`true`/`yes` vs `0`/`false`/`no`/empty).
-    #[must_use]
-    pub fn env_bool(mut self, env_var: &'static str) -> Self {
-        self.spec.env = Some(FlagEnv::BoolValue(env_var));
-        self
-    }
-
-    /// Fallback to presence of an environment variable (any value counts as present).
-    #[must_use]
-    pub fn env_present(mut self, env_var: &'static str) -> Self {
-        self.spec.env = Some(FlagEnv::Presence(env_var));
         self
     }
 
@@ -742,18 +725,7 @@ impl ValueTarget {
         }
     }
 
-    fn invalid_message(
-        self,
-        matched_value: &MatchedValue,
-        reason: &str,
-    ) -> String {
-        if let Some(env_var) = matched_value.env_var {
-            return engine::format_invalid_env(
-                env_var,
-                &matched_value.raw,
-                reason,
-            );
-        }
+    fn invalid_message(self, raw: &OsStr, reason: &str) -> String {
         let target = match self {
             Self::Option(name) => {
                 format!("`{}`", name.display_long_or_short())
@@ -762,7 +734,7 @@ impl ValueTarget {
         };
         format!(
             "invalid value `{}` for {target}: {reason}",
-            matched_value.raw.to_string_lossy()
+            raw.to_string_lossy()
         )
     }
 }
@@ -775,10 +747,10 @@ fn decode_last_value<T>(
 where
     T: Value,
 {
-    let Some(matched_value) = matches.values_of(atom_id).last() else {
+    let Some(raw) = matches.values_of(atom_id).last() else {
         return Ok(None);
     };
-    parse_matched_value(matched_value, target).map(Some)
+    parse_value(raw, target).map(Some)
 }
 
 fn decode_many_values<T>(
@@ -791,8 +763,8 @@ where
 {
     let mut values = Vec::new();
     let mut errors = Vec::new();
-    for matched_value in matches.values_of(atom_id) {
-        match parse_matched_value(matched_value, target) {
+    for raw in matches.values_of(atom_id) {
+        match parse_value(raw, target) {
             Ok(value) => values.push(value),
             Err(error) => errors.extend(error.into_messages()),
         }
@@ -804,17 +776,15 @@ where
     }
 }
 
-fn parse_matched_value<T>(
-    matched_value: &MatchedValue,
+fn parse_value<T>(
+    raw: &OsStr,
     target: ValueTarget,
 ) -> Result<T, DecodeErrors>
 where
     T: Value,
 {
-    T::parse(&matched_value.raw).map_err(|reason| {
-        DecodeErrors::single(
-            target.invalid_message(matched_value, &reason),
-        )
+    T::parse(raw).map_err(|reason| {
+        DecodeErrors::single(target.invalid_message(raw, &reason))
     })
 }
 
@@ -929,7 +899,6 @@ where
         name,
         visible_aliases: Vec::new(),
         hidden_aliases: Vec::new(),
-        env: None,
         require_equals: false,
         global: false,
     };
@@ -963,12 +932,6 @@ impl<T, A> ValueOption<T, A> {
     #[must_use]
     pub fn help(mut self, text: impl Into<String>) -> Self {
         self.spec.value.help = Some(text.into());
-        self
-    }
-
-    #[must_use]
-    pub fn env(mut self, env_var: &'static str) -> Self {
-        self.spec.env = Some(env_var);
         self
     }
 

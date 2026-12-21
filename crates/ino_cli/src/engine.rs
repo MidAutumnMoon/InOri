@@ -11,9 +11,7 @@ use crate::VERSION_SHORT;
 use crate::schema::Arity;
 use crate::schema::CommandSpec;
 use crate::schema::DashDashMode;
-use crate::schema::FlagEnv;
 use crate::schema::FlagSpec;
-use crate::schema::MatchedValue;
 use crate::schema::OptionSpec;
 use crate::schema::PositionalSpec;
 use crate::schema::ROOT_SCOPE_DEPTH;
@@ -107,12 +105,6 @@ impl<'command> ScopeStack<'command> {
                 )
             },
         )
-    }
-
-    fn iter_mut(
-        &mut self,
-    ) -> impl Iterator<Item = &mut ScopeFrame<'command>> {
-        std::iter::once(&mut self.root).chain(self.nested.iter_mut())
     }
 
     fn current_scope(&self) -> ResolvedScope<'command> {
@@ -211,10 +203,7 @@ impl<'command> WalkState<'command> {
             ));
             return;
         }
-        values.push(MatchedValue {
-            raw: raw_value,
-            env_var: None,
-        });
+        values.push(raw_value);
     }
 }
 
@@ -798,15 +787,6 @@ pub fn parse_raw<'command>(
         &mut state.errors,
     );
 
-    if state.errors.is_empty() {
-        for frame in state.scopes.iter_mut() {
-            resolve_env(
-                &frame.command.schema,
-                &mut frame.matches,
-                &mut state.errors,
-            );
-        }
-    }
     if !state.errors.is_empty() {
         return Err(ParseFailure {
             scope: Some(Box::new(state.scopes.current_scope())),
@@ -1125,12 +1105,11 @@ fn assign_positionals(
         &positionals,
         positional_tokens,
         |_, spec, raw| {
-            matches.values.entry(spec.value.atom_id).or_default().push(
-                MatchedValue {
-                    raw: raw.clone(),
-                    env_var: None,
-                },
-            );
+            matches
+                .values
+                .entry(spec.value.atom_id)
+                .or_default()
+                .push(raw.clone());
         },
         |extra| {
             errors.push(format!(
@@ -1176,80 +1155,6 @@ fn active_positional_slot<'command>(
         |_| {},
     );
     slot
-}
-
-fn resolve_env(
-    schema: &Schema,
-    matches: &mut RawMatches,
-    errors: &mut Vec<String>,
-) {
-    let local_specs = ScopeSpecs::for_local(schema);
-    for entry in local_specs.flags {
-        let spec = entry.spec;
-        if matches.flag_count(spec.atom_id) == 0
-            && let Some(flag_env) = spec.env
-        {
-            match flag_env {
-                FlagEnv::Presence(env_var) => {
-                    if std::env::var_os(env_var).is_some() {
-                        matches.flags.insert(spec.atom_id, 1);
-                    }
-                }
-                FlagEnv::BoolValue(env_var) => {
-                    if let Some(raw_value) = std::env::var_os(env_var) {
-                        match parse_env_bool(&raw_value) {
-                            Ok(true) => {
-                                matches.flags.insert(spec.atom_id, 1);
-                            }
-                            Ok(false) => {}
-                            Err(reason) => {
-                                errors.push(format_invalid_env(
-                                    env_var, &raw_value, reason,
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for entry in local_specs.options {
-        let spec = entry.spec;
-        if matches.values_of(spec.value.atom_id).is_empty()
-            && let Some(env_var) = spec.env
-            && let Some(raw_value) = std::env::var_os(env_var)
-        {
-            matches.values.entry(spec.value.atom_id).or_default().push(
-                MatchedValue {
-                    raw: raw_value,
-                    env_var: Some(env_var),
-                },
-            );
-        }
-    }
-}
-
-pub fn format_invalid_env(
-    env_var: &str,
-    raw_value: &OsStr,
-    reason: &str,
-) -> String {
-    format!(
-        "invalid value `{}` for environment variable `{env_var}`: {reason}",
-        raw_value.to_string_lossy()
-    )
-}
-
-fn parse_env_bool(raw_value: &OsStr) -> Result<bool, &'static str> {
-    let Some(text) = raw_value.to_str() else {
-        return Err("invalid UTF-8");
-    };
-    let normalized = text.trim().to_ascii_lowercase();
-    match normalized.as_str() {
-        "1" | "true" | "yes" => Ok(true),
-        "0" | "false" | "no" | "" => Ok(false),
-        _ => Err("expected `1`/`true`/`yes` or `0`/`false`/`no`/empty"),
-    }
 }
 
 fn suggest_long(

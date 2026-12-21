@@ -175,8 +175,7 @@ pub fn render_help(scope: &ResolvedScope<'_>) -> RenderedText {
         }
     }
 
-    let local_specs = ScopeSpecs::for_local(&command.schema);
-    let help_name = if local_specs.has_short(HELP_SHORT)
+    let help_name = if command.schema.has_short(HELP_SHORT)
         || globals.has_short(HELP_SHORT)
     {
         OptionName::from(HELP_LONG)
@@ -189,7 +188,7 @@ pub fn render_help(scope: &ResolvedScope<'_>) -> RenderedText {
         metadata: Vec::new(),
     });
     if command.version.is_some() {
-        let version_name = if local_specs.has_short(VERSION_SHORT)
+        let version_name = if command.schema.has_short(VERSION_SHORT)
             || globals.has_short(VERSION_SHORT)
         {
             OptionName::from(VERSION_LONG)
@@ -461,7 +460,8 @@ fn format_named_syntax(
     syntax
 }
 
-fn push_value_metadata(value: &ValueSpec, metadata: &mut Vec<String>) {
+fn value_metadata(value: &ValueSpec) -> Vec<String> {
+    let mut metadata = Vec::new();
     if !value.possible_values.is_empty() {
         metadata.push(format!(
             "[possible values: {}]",
@@ -473,13 +473,10 @@ fn push_value_metadata(value: &ValueSpec, metadata: &mut Vec<String>) {
     {
         metadata.push(format!("[default: {default}]"));
     }
+    metadata
 }
 
 fn flag_row(spec: &FlagSpec) -> HelpRow {
-    let mut metadata = Vec::new();
-    if let Some(flag_env) = spec.env {
-        metadata.push(format!("[env: {}]", flag_env.env_var()));
-    }
     HelpRow {
         syntax: format_named_syntax(
             spec.name,
@@ -487,16 +484,11 @@ fn flag_row(spec: &FlagSpec) -> HelpRow {
             None,
         ),
         description: spec.help.clone().unwrap_or_default(),
-        metadata,
+        metadata: Vec::new(),
     }
 }
 
 fn option_row(spec: &OptionSpec) -> HelpRow {
-    let mut metadata = Vec::new();
-    if let Some(env_var) = spec.env {
-        metadata.push(format!("[env: {env_var}]"));
-    }
-    push_value_metadata(&spec.value, &mut metadata);
     HelpRow {
         syntax: format_named_syntax(
             spec.name,
@@ -507,17 +499,15 @@ fn option_row(spec: &OptionSpec) -> HelpRow {
             }),
         ),
         description: spec.value.help.clone().unwrap_or_default(),
-        metadata,
+        metadata: value_metadata(&spec.value),
     }
 }
 
 fn positional_row(spec: &PositionalSpec) -> HelpRow {
-    let mut metadata = Vec::new();
-    push_value_metadata(&spec.value, &mut metadata);
     HelpRow {
         syntax: format_positional_usage(spec, false),
         description: spec.value.help.clone().unwrap_or_default(),
-        metadata,
+        metadata: value_metadata(&spec.value),
     }
 }
 

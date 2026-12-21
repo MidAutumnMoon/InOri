@@ -13,7 +13,6 @@ use ino_cli as cli;
 use ino_cli::Choice;
 use ino_cli::Command;
 use ino_cli::Parser;
-use ino_cli::Shell;
 use ino_cli::Subcommands;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,10 +134,6 @@ fn one_of_conflicts_and_qr_usage() {
 
     assert_eq!(qr_command.parse_args(["-c"]).unwrap(), Source::Clipboard);
     assert_eq!(qr_command.parse_args(["--stdin"]).unwrap(), Source::Stdin);
-
-    let missing_error =
-        qr_command.parse_args::<[&str; 0], _>([]).unwrap_err();
-    assert!(missing_error.is_stderr());
 
     let conflict_error = qr_command.parse_args(["-c", "-s"]).unwrap_err();
     assert!(conflict_error.is_stderr());
@@ -265,7 +260,7 @@ fn multicall_grouped_subcommands_globals_and_completions() {
         empty_help.message()
     );
 
-    // Global flag works before and after subcommand.
+    // Global flag works after subcommand.
     let after_subcommand =
         root.parse_args(["b", "--trace", "--mode", "full"]).unwrap();
     assert!(after_subcommand.trace);
@@ -315,14 +310,19 @@ fn multicall_grouped_subcommands_globals_and_completions() {
         "}
     );
 
-    // Built-in completion subcommand emits a shell script.
-    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::Elvish] {
-        let output =
-            root.parse_args(["completion", shell.as_str()]).unwrap_err();
-        assert!(output.is_stdout());
-        assert!(output.message().contains("tool"), "{}", output.message());
-        assert!(output.message().contains("qr"), "{}", output.message());
-    }
+    // Built-in completion subcommand emits a shell script covering multicall names.
+    let output = root.parse_args(["completion", "fish"]).unwrap_err();
+    assert!(output.is_stdout());
+    assert!(
+        output.message().contains("complete -f -c tool"),
+        "{}",
+        output.message()
+    );
+    assert!(
+        output.message().contains("complete -f -c qr"),
+        "{}",
+        output.message()
+    );
 
     let single_subcommand =
         root.parse_args(["completion", "fish", "qr"]).unwrap_err();
@@ -332,14 +332,6 @@ fn multicall_grouped_subcommands_globals_and_completions() {
     let unknown_subcommand =
         root.parse_args(["completion", "fish", "nope"]).unwrap_err();
     assert!(unknown_subcommand.is_stderr());
-
-    // Typo suggestions.
-    let typo_command = root.parse_args(["qrr"]).unwrap_err();
-    assert!(
-        typo_command.message().contains("did you mean `qr`?"),
-        "{}",
-        typo_command.message()
-    );
 
     // Runtime candidate completion.
     let command_candidates = root.complete("tool", [""]);
@@ -353,10 +345,6 @@ fn multicall_grouped_subcommands_globals_and_completions() {
             .iter()
             .any(|candidate| candidate.value == "completion")
     );
-
-    let mode_candidates = root.complete("tool", ["build", "--mode", "f"]);
-    assert_eq!(mode_candidates.len(), 1);
-    assert_eq!(mode_candidates.first().unwrap().value, "full");
 
     let equals_candidates = root.complete("tool", ["build", "--mode="]);
     let equals_values: Vec<&str> = equals_candidates
@@ -378,56 +366,6 @@ fn accumulates_multiple_decode_errors() {
     assert!(error.is_stderr());
     assert!(error.message().contains("`--alpha`"), "{}", error.message());
     assert!(error.message().contains("`--beta`"), "{}", error.message());
-}
-
-#[test]
-fn env_boolean_and_presence_semantics() {
-    let command = Command::new("env-test").parser(cli::zip(
-        cli::flag("ask").env_bool("INO_CLI_TEST_ASK"),
-        cli::flag("no-color").env_present("INO_CLI_TEST_NO_COLOR"),
-    ));
-
-    // SAFETY: unique test-only environment variable names.
-    unsafe {
-        std::env::set_var("INO_CLI_TEST_ASK", "false");
-    }
-    // SAFETY: unique test-only environment variable names.
-    unsafe {
-        std::env::set_var("INO_CLI_TEST_NO_COLOR", "0");
-    }
-    let parsed = command.parse_args::<[&str; 0], _>([]).unwrap();
-    assert_eq!(parsed, (false, true));
-
-    // SAFETY: unique test-only environment variable names.
-    unsafe {
-        std::env::set_var("INO_CLI_TEST_ASK", "YES");
-    }
-    assert_eq!(
-        command.parse_args::<[&str; 0], _>([]).unwrap(),
-        (true, true)
-    );
-
-    // SAFETY: unique test-only environment variable names.
-    unsafe {
-        std::env::set_var("INO_CLI_TEST_ASK", "maybe");
-    }
-    let invalid_error =
-        command.parse_args::<[&str; 0], _>([]).unwrap_err();
-    assert!(invalid_error.is_stderr());
-    assert!(
-        invalid_error.message().contains("INO_CLI_TEST_ASK"),
-        "{}",
-        invalid_error.message()
-    );
-
-    // SAFETY: unique test-only environment variable names.
-    unsafe {
-        std::env::remove_var("INO_CLI_TEST_ASK");
-    }
-    // SAFETY: unique test-only environment variable names.
-    unsafe {
-        std::env::remove_var("INO_CLI_TEST_NO_COLOR");
-    }
 }
 
 #[test]

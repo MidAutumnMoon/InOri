@@ -31,20 +31,6 @@ impl CommandId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FlagEnv {
-    BoolValue(&'static str),
-    Presence(&'static str),
-}
-
-impl FlagEnv {
-    pub const fn env_var(self) -> &'static str {
-        match self {
-            Self::BoolValue(name) | Self::Presence(name) => name,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arity {
     Required,
     Optional,
@@ -92,7 +78,6 @@ pub struct FlagSpec {
     pub name: OptionName,
     pub visible_aliases: Vec<&'static str>,
     pub hidden_aliases: Vec<&'static str>,
-    pub env: Option<FlagEnv>,
     pub help: Option<String>,
     pub required: bool,
     pub repeatable: bool,
@@ -139,7 +124,6 @@ pub struct OptionSpec {
     pub name: OptionName,
     pub visible_aliases: Vec<&'static str>,
     pub hidden_aliases: Vec<&'static str>,
-    pub env: Option<&'static str>,
     pub require_equals: bool,
     pub global: bool,
 }
@@ -291,6 +275,24 @@ impl Schema {
         }
     }
 
+    pub fn has_short(&self, short_char: char) -> bool {
+        match self {
+            Self::Flag(spec) => spec.name.short_char() == Some(short_char),
+            Self::Option(spec) => {
+                spec.name.short_char() == Some(short_char)
+            }
+            Self::All(items) | Self::OneOf(items) => {
+                items.iter().any(|item| item.has_short(short_char))
+            }
+            Self::Group { inner, .. } | Self::Optional(inner) => {
+                inner.has_short(short_char)
+            }
+            Self::Empty | Self::Positional(_) | Self::Subcommands(_) => {
+                false
+            }
+        }
+    }
+
     pub fn has_subcommands(&self) -> bool {
         match self {
             Self::Subcommands(_) => true,
@@ -427,12 +429,6 @@ impl<'command> ScopeSpecs<'command> {
         for (depth, ancestor) in ancestors.into_iter().enumerate() {
             specs.collect_flags_and_options(&ancestor.schema, depth, true);
         }
-        specs
-    }
-
-    pub fn for_local(schema: &'command Schema) -> Self {
-        let mut specs = Self::default();
-        specs.collect_flags_and_options(schema, ROOT_SCOPE_DEPTH, false);
         specs
     }
 
@@ -595,16 +591,10 @@ fn matches_long(
         .any(|candidate| candidate == long_name)
 }
 
-#[derive(Debug, Clone)]
-pub struct MatchedValue {
-    pub raw: OsString,
-    pub env_var: Option<&'static str>,
-}
-
 #[derive(Debug, Default)]
 pub struct RawMatches {
     pub flags: BTreeMap<AtomId, usize>,
-    pub values: BTreeMap<AtomId, Vec<MatchedValue>>,
+    pub values: BTreeMap<AtomId, Vec<OsString>>,
     pub subcommand: Option<(CommandId, Box<Self>)>,
 }
 
@@ -613,7 +603,7 @@ impl RawMatches {
         self.flags.get(&atom_id).copied().unwrap_or(0)
     }
 
-    pub fn values_of(&self, atom_id: AtomId) -> &[MatchedValue] {
+    pub fn values_of(&self, atom_id: AtomId) -> &[OsString] {
         self.values.get(&atom_id).map_or(&[], Vec::as_slice)
     }
 
