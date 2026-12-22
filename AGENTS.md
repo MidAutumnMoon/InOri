@@ -20,7 +20,6 @@ InOri is a Rust workspace monorepo containing CLI tools and shared utility crate
 | ------------- | -------------------------------------------------------------------------- |
 | `ino_cli`     | Schema-first CLI argument parser                                           |
 | `ino_iter`    | Iterator extension traits                                                  |
-| `ino_path`    | Path utilities (executable detection, etc.)                                |
 | `ino_tracing` | Opinionated `tracing-subscriber` initialization                            |
 
 ## Repo conventions

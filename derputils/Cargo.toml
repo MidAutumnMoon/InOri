@@ -14,7 +14,6 @@ repository.workspace = true
 [dependencies]
 anstream.workspace = true
 anstyle.workspace = true
-ino_path.workspace = true
 ino_cli.workspace = true
 eros.workspace = true
 fs-err.workspace = true
@@ -23,6 +22,7 @@ qrcode = { version = "0", features = ["svg"] }
 tracing.workspace = true
 uuid = { version = "1", features = ["v7"] }
 path-clean.workspace = true
+which.workspace = true
 
 [dev-dependencies]
 assert_fs.workspace = true

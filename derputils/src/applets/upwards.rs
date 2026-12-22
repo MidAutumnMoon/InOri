@@ -10,7 +10,6 @@ use std::process::ExitCode;
 
 use eros::Context as _;
 use ino_cli::Command;
-use ino_path::PathExt as _;
 use tracing::debug;
 use tracing::instrument;
 use tracing::trace;
@@ -79,7 +78,7 @@ fn is_git_toplevel(directory: &Path) -> io::Result<bool> {
     const BARE_REPO_REQUIRED_ENTRIES: [&str; 3] =
         ["HEAD", "objects", "refs"];
 
-    if directory.join(".git").try_exists_no_traverse()? {
+    if has_entry(directory, ".git")? {
         return Ok(true);
     }
     // A non-bare repository's `.git` has the bare layout; skip it so the walk
@@ -88,11 +87,19 @@ fn is_git_toplevel(directory: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     for required_entry in BARE_REPO_REQUIRED_ENTRIES {
-        if !directory.join(required_entry).try_exists_no_traverse()? {
+        if !has_entry(directory, required_entry)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+fn has_entry(directory: &Path, name: &str) -> io::Result<bool> {
+    match fs_err::symlink_metadata(directory.join(name)) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]

@@ -14,8 +14,6 @@ use std::process::ExitCode;
 use eros::Context as _;
 use ino_cli as cli;
 use ino_cli::Command;
-use ino_path::PathExt as _;
-use ino_path::is_executable::IsExecutable as _;
 use tracing::debug;
 use tracing::instrument;
 use tracing::trace;
@@ -37,43 +35,29 @@ pub fn run(program: &str) -> eros::Result<ExitCode> {
     let starter = if program.contains('/') {
         AbsolutePath::resolve(Path::new(program))?
     } else {
-        let hit = find_in_path(program).ok_or_else(|| {
-            eros::error!(r#"Program "{program}" not found"#)
+        let hit = which::which(program).with_context(|| {
+            format!(r#"Program "{program}" not found"#)
         })?;
+        debug!(?hit, "Found executable");
         AbsolutePath::resolve(&hit)?
     };
     debug!(?starter);
 
     // A dangling symlink is a legitimate chain, but a start path that
     // does not exist at all is a typo.
-    eros::ensure!(
-        starter.as_ref().try_exists_no_traverse()?,
-        r#"Path "{starter}" does not exist"#,
-    );
+    match fs_err::symlink_metadata(&starter) {
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(eros::error!(r#"Path "{starter}" does not exist"#));
+        }
+        Err(err) => return Err(err.into()),
+    }
 
     for hop in SymlinkAncestor::new(starter) {
         explain_path(hop?);
     }
 
     Ok(ExitCode::SUCCESS)
-}
-
-/// Finds the first executable named `program` in `$PATH`.
-///
-/// Directories are skipped even though they pass the executable check.
-/// Returns `None` when `$PATH` is unset or nothing matches.
-fn find_in_path(program: &str) -> Option<PathBuf> {
-    use std::env;
-
-    let env_path = env::var_os("PATH")?;
-
-    env::split_paths(&env_path)
-        .map(|dir| dir.join(program))
-        .find(|candidate| {
-            trace!(?candidate, "Looking into");
-            candidate.is_executable() && !candidate.is_dir()
-        })
-        .inspect(|hit| debug!(?hit, "Found executable"))
 }
 
 /// A `PathBuf` guaranteed to be absolute and cleaned
@@ -356,46 +340,6 @@ mod test {
             ),
         ];
         assert_eq!(chain, expected);
-    }
-
-    #[test]
-    fn path_lookup_skips_directories() {
-        use std::env;
-        use std::fs::Permissions;
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let tmp = TempDir::new().unwrap();
-        let fakebin = tmp.child("fakebin");
-        fakebin.child("prog").create_dir_all().unwrap();
-        let realbin = tmp.child("realbin");
-        let real_prog = realbin.child("prog");
-        real_prog.write_str("ELF").unwrap();
-        fs_err::set_permissions(
-            real_prog.path(),
-            Permissions::from_mode(0o755),
-        )
-        .unwrap();
-
-        // SAFETY: no other test in this binary reads `$PATH`; the only
-        // reader, `find_in_path`, is driven by this test exclusively.
-        unsafe {
-            env::set_var("PATH", fakebin.path());
-        }
-        assert_eq!(find_in_path("prog"), None);
-
-        let both = format!(
-            "{}:{}",
-            fakebin.path().display(),
-            realbin.path().display()
-        );
-        // SAFETY: see above.
-        unsafe {
-            env::set_var("PATH", both);
-        }
-        assert_eq!(
-            find_in_path("prog"),
-            Some(real_prog.path().to_path_buf())
-        );
     }
 
     #[test]
