@@ -107,14 +107,12 @@ pub fn selected_image(
     Ok(Image { path, format })
 }
 
-#[must_use]
 pub fn destination_path(source: &Path, output: ImageFormat) -> PathBuf {
     source.with_extension(output.primary_extension())
 }
 
 /// Preserve the workspace-relative tree under `.backup`. Absolute selections
 /// outside the workspace are namespaced by their rootless absolute path.
-#[must_use]
 pub fn backup_path(workspace: &Path, source: &Path) -> PathBuf {
     let relative = source
         .strip_prefix(workspace)

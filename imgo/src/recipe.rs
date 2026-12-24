@@ -36,7 +36,6 @@ pub enum Step {
 }
 
 impl Step {
-    #[must_use]
     pub fn id(&self) -> &'static str {
         match self {
             Self::Avif(step) => step.id(),
@@ -47,7 +46,6 @@ impl Step {
         }
     }
 
-    #[must_use]
     pub fn input_formats(&self) -> &'static [ImageFormat] {
         match self {
             Self::Avif(step) => step.input_formats(),
@@ -58,7 +56,6 @@ impl Step {
         }
     }
 
-    #[must_use]
     pub fn output_format(&self) -> ImageFormat {
         match self {
             Self::Avif(step) => step.output_format(),
@@ -69,7 +66,6 @@ impl Step {
         }
     }
 
-    #[must_use]
     pub fn default_jobs(&self) -> NonZeroU64 {
         match self {
             Self::Avif(step) => step.default_jobs(),
@@ -119,19 +115,16 @@ pub struct Recipe {
 }
 
 impl Recipe {
-    #[must_use]
     pub fn single(step: Step) -> Self {
         Self { steps: vec![step] }
     }
 
-    #[must_use]
     pub fn pair(first: Step, second: Step) -> Self {
         Self {
             steps: vec![first, second],
         }
     }
 
-    #[must_use]
     pub fn first_input_formats(&self) -> Option<&'static [ImageFormat]> {
         self.steps.first().map(Step::input_formats)
     }
@@ -168,7 +161,6 @@ impl Recipe {
         Ok(format)
     }
 
-    #[must_use]
     pub fn default_jobs(&self) -> NonZeroU64 {
         self.steps
             .last()

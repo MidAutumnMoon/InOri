@@ -27,7 +27,6 @@ pub struct Jxl {
 }
 
 /// CLI parser for [`Jxl`]. `--no-optimize` inverts the default.
-#[must_use]
 pub fn cli() -> Parser<Jxl> {
     cli::fields!(Jxl {
         optimize: cli::flag("no-optimize")

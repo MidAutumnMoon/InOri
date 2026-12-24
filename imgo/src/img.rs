@@ -15,7 +15,6 @@ pub enum ImageFormat {
 impl ImageFormat {
     /// Extensions accepted for this format.
     #[inline]
-    #[must_use]
     pub const fn exts(self) -> &'static [&'static str] {
         match self {
             Self::PNG => &["png"],
@@ -27,7 +26,6 @@ impl ImageFormat {
         }
     }
 
-    #[must_use]
     pub const fn primary_extension(self) -> &'static str {
         match self {
             Self::PNG => "png",
@@ -41,7 +39,6 @@ impl ImageFormat {
 
     /// Guess the picture format from a case-insensitive extension.
     #[inline]
-    #[must_use]
     pub fn from_path(path: impl AsRef<Path>) -> Option<Self> {
         use strum::IntoEnumIterator as _;
 

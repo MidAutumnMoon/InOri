@@ -58,14 +58,12 @@ pub struct SharedOpts {
 }
 
 impl SharedOpts {
-    #[must_use]
     pub fn skips_backup(&self) -> bool {
         self.no_backup || self.manual_selection.is_some()
     }
 }
 
 /// CLI parser for [`SharedOpts`].
-#[must_use]
 pub fn shared_cli() -> Parser<SharedOpts> {
     cli::fields!(SharedOpts {
         workspace: cli::option::<PathBuf>(('W', "workspace"), "DIR")

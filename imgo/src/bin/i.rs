@@ -63,7 +63,6 @@ enum CliOpts {
     Tomato { tomato: Tomato, shared: SharedOpts },
 }
 
-#[must_use]
 fn cli() -> Command<CliOpts> {
     let plan = Command::new("plan")
         .about(

@@ -437,6 +437,7 @@ type DecodeFunction<T> =
     Box<dyn Fn(&RawMatches) -> Result<T, DecodeErrors>>;
 
 /// Composable CLI parser producing a typed value `T`.
+#[must_use = "parsers do nothing until attached to a command"]
 pub struct Parser<T> {
     schema: Schema,
     decode: DecodeFunction<T>,
@@ -501,7 +502,6 @@ where
     }
 
     /// Group contained options and flags under a titled help section.
-    #[must_use]
     pub fn group_help(self, title: &'static str) -> Self {
         Self {
             schema: Schema::Group {
@@ -558,6 +558,7 @@ impl MatchSet {
 }
 
 /// Valueless CLI flag (`--force`, `-v`).
+#[must_use = "flags do nothing until attached to a parser"]
 pub struct Flag<T = bool, A = Defaulted> {
     spec: FlagSpec,
     decode: DecodeFunction<T>,
@@ -588,13 +589,11 @@ pub fn flag(name: impl Into<OptionName>) -> Flag<bool, Defaulted> {
 }
 
 impl<T, A> Flag<T, A> {
-    #[must_use]
     pub fn help(mut self, text: impl Into<String>) -> Self {
         self.spec.help = Some(text.into());
         self
     }
 
-    #[must_use]
     pub fn alias(mut self, alias: &'static str) -> Self {
         debug_assert!(
             !alias.is_empty() && !alias.starts_with('-'),
@@ -604,7 +603,6 @@ impl<T, A> Flag<T, A> {
         self
     }
 
-    #[must_use]
     pub fn hidden_alias(mut self, alias: &'static str) -> Self {
         debug_assert!(
             !alias.is_empty() && !alias.starts_with('-'),
@@ -615,14 +613,12 @@ impl<T, A> Flag<T, A> {
     }
 
     /// Accept this flag across subcommand boundaries.
-    #[must_use]
     pub fn global(mut self) -> Self {
         self.spec.global = true;
         self
     }
 
     /// Hide this flag from `--help` and completions.
-    #[must_use]
     pub fn hide(mut self) -> Self {
         self.spec.hidden = true;
         self
@@ -878,6 +874,7 @@ where
 }
 
 /// Named option taking a value (`--mode <MODE>`, `-o <PATH>`).
+#[must_use = "options do nothing until attached to a parser"]
 pub struct ValueOption<T, A = Required> {
     spec: OptionSpec,
     decode: DecodeFunction<T>,
@@ -929,13 +926,11 @@ impl<T, A> ValueOption<T, A> {
         }
     }
 
-    #[must_use]
     pub fn help(mut self, text: impl Into<String>) -> Self {
         self.spec.value.help = Some(text.into());
         self
     }
 
-    #[must_use]
     pub fn alias(mut self, alias: &'static str) -> Self {
         debug_assert!(
             !alias.is_empty() && !alias.starts_with('-'),
@@ -945,7 +940,6 @@ impl<T, A> ValueOption<T, A> {
         self
     }
 
-    #[must_use]
     pub fn hidden_alias(mut self, alias: &'static str) -> Self {
         debug_assert!(
             !alias.is_empty() && !alias.starts_with('-'),
@@ -956,35 +950,30 @@ impl<T, A> ValueOption<T, A> {
     }
 
     /// Accept this option across subcommand boundaries.
-    #[must_use]
     pub fn global(mut self) -> Self {
         self.spec.global = true;
         self
     }
 
     /// Hide this option from `--help` and completions.
-    #[must_use]
     pub fn hide(mut self) -> Self {
         self.spec.value.hidden = true;
         self
     }
 
     /// Require `--opt=VAL` / `-o=VAL` / `-oVAL` instead of space-separated values.
-    #[must_use]
     pub fn require_equals(mut self) -> Self {
         self.spec.require_equals = true;
         self
     }
 
     /// Omit `[default: ...]` from `--help`.
-    #[must_use]
     pub fn hide_default(mut self) -> Self {
         self.spec.value.show_default = false;
         self
     }
 
     /// Register a dynamic completion callback receiving the raw prefix.
-    #[must_use]
     pub fn complete<C>(
         mut self,
         callback: impl Fn(&str) -> Vec<C> + 'static,
@@ -1089,6 +1078,7 @@ where
 }
 
 /// Positional argument (`<GAME_DIR>`, `[PATH]...`).
+#[must_use = "positionals do nothing until attached to a parser"]
 pub struct Positional<T, A = Required> {
     spec: PositionalSpec,
     decode: DecodeFunction<T>,
@@ -1132,40 +1122,34 @@ impl<T, A> Positional<T, A> {
         }
     }
 
-    #[must_use]
     pub fn help(mut self, text: impl Into<String>) -> Self {
         self.spec.value.help = Some(text.into());
         self
     }
 
-    #[must_use]
     pub fn hide(mut self) -> Self {
         self.spec.value.hidden = true;
         self
     }
 
-    #[must_use]
     pub fn hide_default(mut self) -> Self {
         self.spec.value.show_default = false;
         self
     }
 
     /// Match only positional tokens appearing after `--`.
-    #[must_use]
     pub fn after_dash_dash(mut self) -> Self {
         self.spec.dash_dash_mode = DashDashMode::AfterDashDash;
         self
     }
 
     /// Match only positional tokens appearing before `--`.
-    #[must_use]
     pub fn before_dash_dash(mut self) -> Self {
         self.spec.dash_dash_mode = DashDashMode::BeforeDashDash;
         self
     }
 
     /// Register a dynamic completion callback receiving the raw prefix.
-    #[must_use]
     pub fn complete<C>(
         mut self,
         callback: impl Fn(&str) -> Vec<C> + 'static,
@@ -1479,6 +1463,7 @@ impl EarlyExit {
 }
 
 /// Top-level command or subcommand definition.
+#[must_use = "commands do nothing until parsed or registered"]
 pub struct Command<T> {
     spec: CommandSpec,
     decode: DecodeFunction<T>,
@@ -1527,13 +1512,11 @@ impl<T> Command<T>
 where
     T: 'static,
 {
-    #[must_use]
     pub fn about(mut self, text: impl Into<String>) -> Self {
         self.spec.about = Some(text.into());
         self
     }
 
-    #[must_use]
     pub fn alias(mut self, alias: &'static str) -> Self {
         debug_assert!(
             !alias.is_empty() && !alias.starts_with('-'),
@@ -1544,28 +1527,24 @@ where
     }
 
     /// Enable `-V` / `--version` on this command.
-    #[must_use]
     pub fn version(mut self, version: &'static str) -> Self {
         self.spec.version = Some(version);
         self
     }
 
     /// Route directly to a matching top-level subcommand when `argv[0]` differs from the binary name.
-    #[must_use]
     pub fn multicall(mut self) -> Self {
         self.spec.multicall = true;
         self
     }
 
     /// Print `--help` and exit 0 when invoked with no arguments.
-    #[must_use]
     pub fn help_if_empty(mut self) -> Self {
         self.spec.help_if_empty = true;
         self
     }
 
     /// Register a built-in `completion <SHELL>` subcommand handled during parsing.
-    #[must_use]
     pub fn completion_command(mut self) -> Self {
         self.spec.has_completion = true;
         self
@@ -1744,6 +1723,7 @@ struct CommandGroup<T> {
 }
 
 /// Builder for grouped or flat subcommand sets.
+#[must_use = "subcommands do nothing until attached to a command"]
 pub struct Subcommands<T> {
     groups: Vec<CommandGroup<T>>,
 }
@@ -1759,7 +1739,6 @@ impl<T> Subcommands<T> {
         Self { groups: Vec::new() }
     }
 
-    #[must_use]
     pub fn command(mut self, command: Command<T>) -> Self {
         if let Some(CommandGroup {
             heading: None,
@@ -1776,7 +1755,6 @@ impl<T> Subcommands<T> {
         self
     }
 
-    #[must_use]
     pub fn group(
         mut self,
         heading: &'static str,

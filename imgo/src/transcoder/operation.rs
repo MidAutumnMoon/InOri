@@ -26,7 +26,6 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    #[must_use]
     pub const fn produced() -> Self {
         Self::Produced(Vec::new())
     }

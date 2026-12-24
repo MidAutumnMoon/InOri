@@ -65,7 +65,6 @@ impl Choice for Mode {
 
 impl Mode {
     /// Canonical CLI and serde name, shared by `Display` and `FromStr`.
-    #[must_use]
     const fn as_str(self) -> &'static str {
         match self {
             Self::Artifact => "artifact",
@@ -110,7 +109,6 @@ pub struct Denoise {
 }
 
 /// CLI parser for [`Denoise`].
-#[must_use]
 pub fn denoise_cli() -> Parser<Denoise> {
     cli::fields!(Denoise {
         mode: cli::option::<Mode>(('m', "mode"), "MODE")
@@ -443,7 +441,6 @@ pub struct CleanScan {
 }
 
 /// CLI parser for [`CleanScan`].
-#[must_use]
 pub fn clean_scan_cli() -> Parser<CleanScan> {
     let defaults = CleanScan::default();
     cli::fields!(CleanScan {

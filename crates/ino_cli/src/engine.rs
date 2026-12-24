@@ -807,14 +807,9 @@ pub fn parse_raw<'command>(
 }
 
 fn split_at_equals(bytes: &[u8]) -> (&[u8], Option<&[u8]>) {
-    bytes.iter().position(|&byte| byte == b'=').map_or(
-        (bytes, None),
-        |equals_index| {
-            let name_bytes = bytes.get(..equals_index).unwrap_or(bytes);
-            let value_bytes = bytes.get(equals_index + 1..).unwrap_or(&[]);
-            (name_bytes, Some(value_bytes))
-        },
-    )
+    bytes
+        .split_once(|&byte| byte == b'=')
+        .map_or((bytes, None), |(name, value)| (name, Some(value)))
 }
 
 fn is_unrecognized_negative_number(

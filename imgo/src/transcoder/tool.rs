@@ -11,7 +11,6 @@ pub enum Tool {
 }
 
 impl Tool {
-    #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::AvifEnc => "avifenc",
@@ -20,7 +19,6 @@ impl Tool {
         }
     }
 
-    #[must_use]
     pub fn command(self) -> Command {
         let program = match self {
             Self::AvifEnc => {

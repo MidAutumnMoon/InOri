@@ -90,7 +90,6 @@ pub struct PlanOpts {
 }
 
 /// CLI parser for [`PlanOpts`].
-#[must_use]
 pub fn plan_cli() -> Parser<PlanOpts> {
     cli::fields!(PlanOpts {
         workspace: cli::positional::<PathBuf>("WORKSPACE")
@@ -132,7 +131,6 @@ pub struct RunOpts {
 }
 
 /// CLI parser for [`RunOpts`].
-#[must_use]
 pub fn run_cli() -> Parser<RunOpts> {
     cli::fields!(RunOpts {
         plan: cli::positional::<PathBuf>("PLAN")

@@ -58,7 +58,6 @@ impl Chroma {
     }
 
     /// Canonical CLI and serde name, shared by `Display` and `FromStr`.
-    #[must_use]
     const fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -122,7 +121,6 @@ pub struct Avif {
 }
 
 /// CLI parser for [`Avif`].
-#[must_use]
 pub fn cli() -> Parser<Avif> {
     cli::fields!(Avif {
         quality: cli::option::<u8>(('q', "quality"), "QUALITY")

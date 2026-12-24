@@ -27,7 +27,6 @@ pub struct Tomato {
 }
 
 /// CLI parser for [`Tomato`].
-#[must_use]
 pub fn cli() -> Parser<Tomato> {
     cli::fields!(Tomato {
         encrypt: cli::flag(('e', "encrypt")).help("Scramble the image"),

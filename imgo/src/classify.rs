@@ -72,7 +72,6 @@ pub struct ImageFeatures {
 }
 
 impl ImageFeatures {
-    #[must_use]
     pub const fn longest_edge(self) -> u32 {
         if self.width > self.height {
             self.width
@@ -81,7 +80,6 @@ impl ImageFeatures {
         }
     }
 
-    #[must_use]
     pub fn microtexture_percent(self) -> f64 {
         self.detail_percent + self.soft_noise_percent
     }
@@ -263,7 +261,6 @@ pub struct GroupKey {
 }
 
 impl GroupKey {
-    #[must_use]
     pub fn from_features(features: ImageFeatures) -> Self {
         let scale = match features.longest_edge() {
             0..SMALL_EDGE_LIMIT => ScaleClass::Small,
@@ -299,7 +296,6 @@ impl GroupKey {
         Self { content, scale }
     }
 
-    #[must_use]
     pub fn id(self) -> String {
         self.to_string()
     }
@@ -401,7 +397,6 @@ pub fn analyze(image: Image) -> eros::Result<AnalyzedImage> {
 }
 
 /// Percentage of decoded pixels that read as chromatic.
-#[must_use]
 pub fn color_percent(pixels: &image::RgbaImage) -> f64 {
     let (chunks, remainder) = pixels.as_raw().as_chunks::<4>();
     debug_assert!(
