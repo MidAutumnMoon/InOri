@@ -413,7 +413,7 @@ version = "0.2.0"
 
 [[package]]
 name = "ino_tracing"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "arc-swap",
  "tracing-core",

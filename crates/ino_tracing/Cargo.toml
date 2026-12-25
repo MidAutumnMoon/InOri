@@ -1,6 +1,6 @@
 [package]
 name = "ino_tracing"
-version = "1.0.0"
+version = "1.1.0"
 description = "Custom tracing_subscriber configuration."
 authors.workspace = true
 edition.workspace = true
