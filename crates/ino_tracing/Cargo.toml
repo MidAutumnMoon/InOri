@@ -1,7 +1,7 @@
 [package]
 name = "ino_tracing"
 version = "1.0.0"
-description = "Custom tracing_subcriber configuration."
+description = "Custom tracing_subscriber configuration."
 authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,8 @@ repository.workspace = true
 [lib]
 
 [dependencies]
-tracing-appender = "0.2.5"
+arc-swap = "1"
+tracing-core = { version = "0.1", default-features = false }
 tracing-subscriber.workspace = true
 
 [lints]
