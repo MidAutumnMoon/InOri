@@ -48,7 +48,9 @@ pub fn run(program: &str) -> eros::Result<ExitCode> {
     match fs_err::symlink_metadata(&starter) {
         Ok(_) => {}
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Err(eros::error!(r#"Path "{starter}" does not exist"#));
+            return Err(eros::error!(
+                r#"Path "{starter}" does not exist"#
+            ));
         }
         Err(err) => return Err(err.into()),
     }
@@ -262,9 +264,8 @@ fn explain_path(path: AbsolutePath) {
 mod test {
     use std::assert_matches;
 
-    use assert_fs::TempDir;
-    use assert_fs::prelude::*;
     use fs_err::os::unix::fs::symlink;
+    use tempfile::TempDir;
 
     use super::*;
 
@@ -282,35 +283,32 @@ mod test {
     #[test]
     fn traces_a_regular_file_to_itself() {
         let tmp = TempDir::new().unwrap();
-        let file = tmp.child("file");
-        file.write_str("x").unwrap();
+        let file = tmp.path().join("file");
+        fs_err::write(&file, "x").unwrap();
 
-        let chain = walk(file.path()).unwrap();
-        assert_eq!(
-            chain,
-            vec![AbsolutePath::resolve(file.path()).unwrap()]
-        );
+        let chain = walk(&file).unwrap();
+        assert_eq!(chain, vec![AbsolutePath::resolve(&file).unwrap()]);
     }
 
     #[test]
     fn walks_absolute_symlink_chain() {
         let tmp = TempDir::new().unwrap();
-        let real = tmp.child("real");
-        real.write_str("x").unwrap();
-        let mid = tmp.child("mid");
-        let start = tmp.child("start");
-        symlink(real.path(), mid.path()).unwrap();
-        symlink(mid.path(), start.path()).unwrap();
+        let real = tmp.path().join("real");
+        fs_err::write(&real, "x").unwrap();
+        let mid = tmp.path().join("mid");
+        let start = tmp.path().join("start");
+        symlink(&real, &mid).unwrap();
+        symlink(&mid, &start).unwrap();
 
-        let chain = walk(start.path()).unwrap();
+        let chain = walk(&start).unwrap();
         let rendered: Vec<String> =
             chain.iter().map(ToString::to_string).collect();
         assert_eq!(
             rendered,
             vec![
-                start.path().to_string_lossy().into_owned(),
-                mid.path().to_string_lossy().into_owned(),
-                real.path().to_string_lossy().into_owned(),
+                start.to_string_lossy().into_owned(),
+                mid.to_string_lossy().into_owned(),
+                real.to_string_lossy().into_owned(),
             ]
         );
     }
@@ -318,25 +316,25 @@ mod test {
     #[test]
     fn relative_target_joins_the_resolved_parent() {
         let tmp = TempDir::new().unwrap();
-        tmp.child("real/sub").create_dir_all().unwrap();
-        tmp.child("side").create_dir_all().unwrap();
-        tmp.child("deep/er").create_dir_all().unwrap();
+        fs_err::create_dir_all(tmp.path().join("real/sub")).unwrap();
+        fs_err::create_dir_all(tmp.path().join("side")).unwrap();
+        fs_err::create_dir_all(tmp.path().join("deep/er")).unwrap();
 
-        let jump = tmp.child("deep/er/jump");
-        jump.symlink_to_dir(tmp.child("real").path()).unwrap();
-        let rel = tmp.child("real/sub/rel");
-        rel.symlink_to_file("../../side").unwrap();
+        let jump = tmp.path().join("deep/er/jump");
+        symlink(tmp.path().join("real"), &jump).unwrap();
+        let rel = tmp.path().join("real/sub/rel");
+        symlink("../../side", &rel).unwrap();
 
-        let starter = tmp.child("deep/er/jump/sub/rel");
-        let chain = walk(starter.path()).unwrap();
+        let starter = tmp.path().join("deep/er/jump/sub/rel");
+        let chain = walk(&starter).unwrap();
 
         // The kernel reaches `../../side` from the *resolved* parent,
         // landing at `tmp/side`; the lexical join would produce the
         // nonexistent `deep/er/side`.
         let expected = vec![
-            AbsolutePath::resolve(starter.path()).unwrap(),
+            AbsolutePath::resolve(&starter).unwrap(),
             AbsolutePath(
-                fs_err::canonicalize(tmp.child("side").path()).unwrap(),
+                fs_err::canonicalize(tmp.path().join("side")).unwrap(),
             ),
         ];
         assert_eq!(chain, expected);
@@ -345,20 +343,19 @@ mod test {
     #[test]
     fn stops_at_max_follow_limit() {
         let tmp = TempDir::new().unwrap();
-        let real = tmp.child("real");
-        real.write_str("x").unwrap();
+        let real = tmp.path().join("real");
+        fs_err::write(&real, "x").unwrap();
 
         let links: Vec<_> = (0..=MAX_SYMLINK_FOLLOWS)
-            .map(|i| tmp.child(format!("link{i}")))
+            .map(|i| tmp.path().join(format!("link{i}")))
             .collect();
         for (i, link) in links.iter().enumerate() {
-            let target = links
-                .get(i + 1)
-                .map_or_else(|| real.path(), |next| next.path());
-            symlink(target, link.path()).unwrap();
+            let target =
+                links.get(i + 1).map_or(real.as_path(), PathBuf::as_path);
+            symlink(target, link).unwrap();
         }
 
-        let result = walk(links.first().unwrap().path());
+        let result = walk(links.first().unwrap());
         assert_matches!(result, Err(_));
         let message = result.unwrap_err().to_string();
         assert!(message.contains("maximum symlink follows"), "{message}");

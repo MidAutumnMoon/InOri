@@ -19,36 +19,40 @@ rust-version = "1.101.0"
 #
 
 [workspace.dependencies]
-# InOri internal crates
 ino_cli = { path = "./crates/ino_cli" }
 ino_tracing = { path = "./crates/ino_tracing" }
 
-# Shared dependencies (InOri + Noah)
 anstream = "1"
 anstyle = "1"
-assert_fs = "1"
-eros = { version = "0.8", default-features = false, features = [ "context" ] }
+eros = {
+    version = "0.8",
+    default-features = false,
+    features = [ "context" ]
+}
 fs-err = "3"
 image = {
     version = "0.25",
     default-features = false,
-    features = [ "png", "jpeg", "webp", "gif", "bmp" ]
+    features = [ "png", "jpeg", "webp", "gif" ]
 }
 indicatif = "0.18"
 indoc = "2"
 path-clean = "1"
 rayon = "1"
+rlimit = "0.12"
 serde = { version = "1", features = [ "derive" ] }
 serde_json = "1"
 strsim = "0.11"
 strum = { version = "0", features = ["derive"] }
-tap = "1"
+tempfile = "3"
 tracing = "0.1"
 tracing-subscriber = {
     version = "0.3",
-    features = [ "env-filter", "registry", "std" ]
+    default-features = false,
+    features = [ "fmt", "ansi", "registry", "std" ]
 }
 unicode-width = "0.2"
+walkdir = "3"
 which = "8"
 
 #

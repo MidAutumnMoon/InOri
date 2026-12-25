@@ -18,14 +18,14 @@ ino_cli.workspace = true
 eros.workspace = true
 fs-err.workspace = true
 ino_tracing.workspace = true
-qrcode = { version = "0", features = ["svg"] }
+qrcode = { version = "0", default-features = false, features = ["svg", "std"] }
 tracing.workspace = true
 uuid = { version = "1", features = ["v7"] }
 path-clean.workspace = true
 which.workspace = true
 
 [dev-dependencies]
-assert_fs.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

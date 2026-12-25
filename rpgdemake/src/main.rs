@@ -6,7 +6,6 @@ use eros::Context as _;
 use ino_cli as cli;
 use ino_cli::Choice;
 use ino_cli::Command;
-use tap::Pipe as _;
 use tracing::debug;
 
 mod key;
@@ -101,9 +100,9 @@ fn run(cliopts: &CliOpts) -> eros::Result<()> {
 
             debug!(?system_json, "read encryption key from System.json");
 
-            let key = fs_err::read_to_string(system_json)?
-                .pipe_as_ref(key::Key::parse_json)?
-                .ok_or_else(|| {
+            let system_json = fs_err::read_to_string(system_json)?;
+            let key =
+                key::Key::parse_json(&system_json)?.ok_or_else(|| {
                     eros::error!(
                         "System.json does not contain encryption key, \
                          maybe assets are not encrypted?"

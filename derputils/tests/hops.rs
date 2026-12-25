@@ -13,9 +13,8 @@ use std::path::Path;
 use std::process::Command;
 use std::process::Output;
 
-use assert_fs::TempDir;
-use assert_fs::prelude::*;
 use fs_err::os::unix::fs::symlink;
+use tempfile::TempDir;
 
 fn hops(program: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_derputils"))
@@ -28,12 +27,12 @@ fn hops(program: &Path) -> Output {
 #[test]
 fn loop_failure_keeps_the_walked_chain() {
     let tmp = TempDir::new().unwrap();
-    let link_a = tmp.child("loop-a");
-    let link_b = tmp.child("loop-b");
-    symlink(link_b.path(), link_a.path()).unwrap();
-    symlink(link_a.path(), link_b.path()).unwrap();
+    let link_a = tmp.path().join("loop-a");
+    let link_b = tmp.path().join("loop-b");
+    symlink(&link_b, &link_a).unwrap();
+    symlink(&link_a, &link_b).unwrap();
 
-    let output = hops(link_a.path());
+    let output = hops(&link_a);
     assert_eq!(output.status.code(), Some(1));
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -49,7 +48,7 @@ fn loop_failure_keeps_the_walked_chain() {
 #[test]
 fn missing_start_path_fails_without_output() {
     let tmp = TempDir::new().unwrap();
-    let output = hops(tmp.child("absent").path());
+    let output = hops(&tmp.path().join("absent"));
 
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, Vec::<u8>::new());

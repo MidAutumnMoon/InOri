@@ -9,8 +9,6 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-use assert_fs::prelude::*;
-
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -29,12 +27,12 @@ enum Version {
 
 struct Layout {
     version: Version,
-    dir: assert_fs::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Layout {
     fn new(version: Version) -> Self {
-        let dir = assert_fs::TempDir::new().unwrap();
+        let dir = tempfile::TempDir::new().unwrap();
         Self { version, dir }
     }
 
@@ -58,7 +56,7 @@ impl Layout {
     }
 
     fn setup_layout(&self) {
-        self.dir.child("locales").touch().unwrap();
+        fs_err::write(self.dir.path().join("locales"), b"").unwrap();
 
         let dir = self.base_dir();
         let mapping: [(&str, &str); 2] = match self.version {

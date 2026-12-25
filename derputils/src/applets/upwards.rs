@@ -106,9 +106,7 @@ fn has_entry(directory: &Path, name: &str) -> io::Result<bool> {
 #[expect(clippy::unwrap_used, reason = "Tests")]
 mod test {
     use super::*;
-    use assert_fs::TempDir;
-    use assert_fs::fixture::ChildPath;
-    use assert_fs::prelude::*;
+    use tempfile::TempDir;
 
     fn toplevel(path: &str) -> Option<PathBuf> {
         find_toplevel(Path::new(path)).unwrap()
@@ -127,24 +125,22 @@ mod test {
         );
     }
 
-    fn plant_git_files(git_dir: &ChildPath) {
-        git_dir.create_dir_all().unwrap();
-        git_dir
-            .child("HEAD")
-            .write_str("ref: refs/heads/main\n")
+    fn plant_git_files(git_dir: &Path) {
+        fs_err::create_dir_all(git_dir).unwrap();
+        fs_err::write(git_dir.join("HEAD"), "ref: refs/heads/main\n")
             .unwrap();
-        git_dir.child("objects").create_dir_all().unwrap();
-        git_dir.child("refs").create_dir_all().unwrap();
+        fs_err::create_dir_all(git_dir.join("objects")).unwrap();
+        fs_err::create_dir_all(git_dir.join("refs")).unwrap();
     }
 
     #[test]
     fn git_work_tree_resolves_to_its_root() {
         let repo = TempDir::new().unwrap();
-        plant_git_files(&repo.child(".git"));
-        let nested = repo.child("deep/nested");
-        nested.create_dir_all().unwrap();
+        plant_git_files(&repo.path().join(".git"));
+        let nested = repo.path().join("deep/nested");
+        fs_err::create_dir_all(&nested).unwrap();
 
-        for start in [repo.path(), nested.path()] {
+        for start in [repo.path(), nested.as_path()] {
             assert_eq!(
                 find_toplevel(start).unwrap(),
                 Some(repo.path().to_path_buf())
@@ -155,11 +151,11 @@ mod test {
     #[test]
     fn inside_git_dir_toplevel_is_work_tree() {
         let repo = TempDir::new().unwrap();
-        plant_git_files(&repo.child(".git"));
-        let inner = repo.child(".git/objects");
+        plant_git_files(&repo.path().join(".git"));
+        let inner = repo.path().join(".git/objects");
 
         assert_eq!(
-            find_toplevel(inner.path()).unwrap(),
+            find_toplevel(&inner).unwrap(),
             Some(repo.path().to_path_buf())
         );
     }
@@ -167,41 +163,34 @@ mod test {
     #[test]
     fn bare_git_repo_toplevel_is_git_dir() {
         let temp_dir = TempDir::new().unwrap();
-        let bare = temp_dir.child("bare.git");
+        let bare = temp_dir.path().join("bare.git");
         plant_git_files(&bare);
-        let inner = bare.child("objects");
+        let inner = bare.join("objects");
 
-        assert_eq!(
-            find_toplevel(inner.path()).unwrap(),
-            Some(bare.to_path_buf())
-        );
+        assert_eq!(find_toplevel(&inner).unwrap(), Some(bare));
     }
 
     #[test]
     fn outside_git_repo_is_unclassified() {
         let temp_dir = TempDir::new().unwrap();
-        temp_dir.child("plain").create_dir_all().unwrap();
-        assert_eq!(
-            find_toplevel(temp_dir.child("plain").path()).unwrap(),
-            None
-        );
+        let plain = temp_dir.path().join("plain");
+        fs_err::create_dir_all(&plain).unwrap();
+        assert_eq!(find_toplevel(&plain).unwrap(), None);
     }
 
     #[test]
     fn git_file_marks_work_tree_root() {
         let temp_dir = TempDir::new().unwrap();
-        let worktree = temp_dir.child("worktree");
-        worktree.create_dir_all().unwrap();
-        worktree
-            .child(".git")
-            .write_str("gitdir: ../main/.git/worktrees/worktree\n")
-            .unwrap();
-        let nested = worktree.child("deep/nested");
-        nested.create_dir_all().unwrap();
+        let worktree = temp_dir.path().join("worktree");
+        fs_err::create_dir_all(&worktree).unwrap();
+        fs_err::write(
+            worktree.join(".git"),
+            "gitdir: ../main/.git/worktrees/worktree\n",
+        )
+        .unwrap();
+        let nested = worktree.join("deep/nested");
+        fs_err::create_dir_all(&nested).unwrap();
 
-        assert_eq!(
-            find_toplevel(nested.path()).unwrap(),
-            Some(worktree.to_path_buf())
-        );
+        assert_eq!(find_toplevel(&nested).unwrap(), Some(worktree));
     }
 }

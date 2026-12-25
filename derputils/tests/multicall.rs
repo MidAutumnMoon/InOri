@@ -8,16 +8,15 @@
 use std::process::Command;
 use std::process::Output;
 
-use assert_fs::TempDir;
-use assert_fs::prelude::*;
 use fs_err::os::unix::fs::symlink;
+use tempfile::TempDir;
 
 fn via_symlink(name: &str, args: &[&str]) -> Output {
     let tmp = TempDir::new().unwrap();
-    let link = tmp.child(name);
-    symlink(env!("CARGO_BIN_EXE_derputils"), link.path()).unwrap();
+    let link = tmp.path().join(name);
+    symlink(env!("CARGO_BIN_EXE_derputils"), &link).unwrap();
 
-    Command::new(link.path())
+    Command::new(&link)
         .args(args)
         .env_remove("RUST_LOG")
         .output()
