@@ -1,11 +1,8 @@
 use std::process::ExitCode;
 
-use imgo::automation::PlanOpts;
 use imgo::automation::RunOpts;
-use imgo::automation::create_plan;
-use imgo::automation::plan_cli;
+use imgo::automation::run as run_automation;
 use imgo::automation::run_cli;
-use imgo::automation::run_plan;
 use imgo::pipeline::SharedOpts;
 use imgo::pipeline::run_pipeline_pixel;
 use imgo::pipeline::run_pipeline_recipe;
@@ -22,6 +19,9 @@ use imgo::transcoder::magick::clean_scan_cli;
 use imgo::transcoder::magick::denoise_cli;
 use imgo::transcoder::tomato::Tomato;
 use imgo::transcoder::tomato::cli as tomato_cli;
+use imgo::wipe::Opts as WipeOpts;
+use imgo::wipe::cli as wipe_cli;
+use imgo::wipe::run as run_wipe;
 use ino_cli as cli;
 use ino_cli::Command;
 use ino_cli::Subcommands;
@@ -31,11 +31,11 @@ use tracing::warn;
 /// Content-aware image planning, review, and batch conversion.
 #[derive(Debug)]
 enum CliOpts {
-    /// Phase 1: classify, encode review candidates, then stop for selection.
-    Plan(PlanOpts),
-
-    /// Phase 2: apply selected recipes, reusing reviewed representative bytes.
+    /// Classify and run selected recipes (or execute/resume an existing plan).
     Run(RunOpts),
+
+    /// Recursively remove completed `.backup/` directories.
+    Wipe(WipeOpts),
 
     /// Directly encode discovered pictures to AVIF.
     Avif {
@@ -64,18 +64,18 @@ enum CliOpts {
 }
 
 fn cli() -> Command<CliOpts> {
-    let plan = Command::new("plan")
+    let run = Command::new(('r', "run"))
         .about(
-            "Phase 1: classify, encode review candidates, then stop for \
-             selection.",
-        )
-        .parser(plan_cli().map(CliOpts::Plan));
-    let run = Command::new("run")
-        .about(
-            "Phase 2: apply selected recipes, reusing reviewed \
-             representative bytes.",
+            "Classify and run selected recipes, or execute/resume an \
+             existing plan.",
         )
         .parser(run_cli().map(CliOpts::Run));
+    let wipe = Command::new("wipe")
+        .about(
+            "Recursively remove completed `.backup/` directories (skips \
+             pending plans).",
+        )
+        .parser(wipe_cli().map(CliOpts::Wipe));
     let avif = Command::new(('a', "avif"))
         .about("Directly encode discovered pictures to AVIF.")
         .parser(cli::fields!(CliOpts::Avif {
@@ -124,7 +124,7 @@ fn cli() -> Command<CliOpts> {
         .completion_command()
         .parser(
             Subcommands::new()
-                .group("Automation", [plan, run])
+                .group("Automation", [run, wipe])
                 .group("Manual", [avif, jxl, denoise, clean_scan])
                 .group("Utility", [tomato]),
         )
@@ -158,11 +158,11 @@ fn run() -> eros::Result<()> {
     }
 
     match options {
-        CliOpts::Plan(options) => {
-            create_plan(&options)?;
+        CliOpts::Run(options) => run_automation(&options),
+        CliOpts::Wipe(options) => {
+            run_wipe(&options)?;
             Ok(())
         }
-        CliOpts::Run(options) => run_plan(&options),
         CliOpts::Avif { transcoder, shared } => {
             run_pipeline_recipe(
                 &shared,
@@ -203,6 +203,7 @@ fn run() -> eros::Result<()> {
 mod tests {
     use std::path::PathBuf;
 
+    use imgo::automation::RunMode;
     use imgo::transcoder::avif::Chroma;
 
     use super::*;
@@ -212,27 +213,42 @@ mod tests {
     }
 
     #[test]
-    fn parses_plan_with_default_workspace() {
-        let CliOpts::Plan(options) = parse(&["plan"]).unwrap() else {
-            panic!("expected the plan command");
-        };
-        assert_eq!(options.workspace, PathBuf::from("."));
-        assert!(options.output.is_none());
-        assert!(!options.force);
-    }
-
-    #[test]
-    fn parses_run_plan_and_default() {
-        let CliOpts::Run(explicit) = parse(&["run", "foo.json"]).unwrap()
-        else {
-            panic!("expected the run command");
-        };
-        assert_eq!(explicit.plan, PathBuf::from("foo.json"));
-
+    fn parses_run_and_wipe() {
         let CliOpts::Run(defaulted) = parse(&["run"]).unwrap() else {
             panic!("expected the run command");
         };
-        assert_eq!(defaulted.plan, PathBuf::from("imgo-plan.json"));
+        assert_eq!(defaulted.target, PathBuf::from("."));
+        assert_eq!(defaulted.mode, RunMode::Execute { no_backup: false });
+
+        let CliOpts::Run(planned) =
+            parse(&["r", "-p", "--force", "book"]).unwrap()
+        else {
+            panic!("expected the run command");
+        };
+        assert_eq!(planned.target, PathBuf::from("book"));
+        assert_eq!(planned.mode, RunMode::Plan { force: true });
+
+        let CliOpts::Run(no_backup) = parse(&["run", "-N"]).unwrap() else {
+            panic!("expected the run command");
+        };
+        assert_eq!(no_backup.mode, RunMode::Execute { no_backup: true });
+
+        for invalid in [&["run", "-p", "-N"][..], &["run", "--force"][..]] {
+            assert!(
+                parse(invalid).is_err_and(|early| early.is_stderr()),
+                "{invalid:?}"
+            );
+        }
+
+        let CliOpts::Wipe(wipe) =
+            parse(&["wipe", "-n", "-R", "--all", "dir1"]).unwrap()
+        else {
+            panic!("expected the wipe command");
+        };
+        assert!(wipe.dry_run);
+        assert!(wipe.no_recursive);
+        assert!(wipe.all);
+        assert_eq!(wipe.targets, vec![PathBuf::from("dir1")]);
     }
 
     #[test]

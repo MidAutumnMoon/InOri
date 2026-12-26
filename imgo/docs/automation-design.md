@@ -18,31 +18,54 @@ analyze and group -> encode representative candidates -> review at 1:1
 
 ## Commands
 
-The workflow has two CLI phases and one human boundary:
+The default automation workflow is one step and never opens an editor:
 
 ```sh
-# Phase 1: classify in parallel, encode representative candidates, write the
-# plan, then stop.
-i plan <dir>
+# 1-step (default, AFK-safe): classify and apply selected recipes directly.
+# Skips encoding unselected review candidates. Deletes imgo-plan.json once
+# every image succeeds, leaving only .backup/.
+i run <dir>
 
-# Human boundary: inspect the actual AVIF/JXL candidates and choose one recipe
-# per group by editing selected_recipe.
+# If interrupted or a page fails, imgo-plan.json stays on disk. Resume with:
+i run <dir>
+
+# Remove completed .backup/ directories (skips dirs with active imgo-plan.json).
+i wipe <dir>
+```
+
+When you want to inspect actual AVIF/JXL candidates before committing, opt in
+to the two-step workflow:
+
+```sh
+# Opt-in Phase 1: classify in parallel, encode review candidates into
+# .imgo-review/, write imgo-plan.json, then stop.
+i run --plan <dir>
+
+# Human boundary: inspect candidates and edit selected_recipe if needed.
 $EDITOR <dir>/imgo-plan.json
 
-# Phase 2: apply each selected recipe to its group. In <dir>, `i run` defaults
-# to imgo-plan.json.
-i run <dir>/imgo-plan.json
+# Phase 2: apply selected recipes, reuse reviewed representative bytes, then
+# delete imgo-plan.json and managed .imgo-review/ on full success.
+i run <dir>
 ```
 
 The command names communicate ownership:
 
-- `plan` produces every fact and artifact needed for a decision;
-- the user owns only `selected_recipe`;
-- `run` consumes that reviewed decision.
+- `run` executes a workspace directly in one step, or resumes/runs an existing
+  `imgo-plan.json` (reusing valid reviewed representative bytes);
+- `run --plan` produces every fact and artifact needed for a review decision;
+- the user owns only `selected_recipe` when reviewing;
+- `wipe` recursively removes `.backup/` directories that have no sibling
+  `imgo-plan.json` (supporting `-n`/`--dry-run`, `-R`/`--no-recursive`, and
+  `--all` to also remove pending plans, `.imgo-review/`, and blocked backups).
 
-There is no separate prepare or preview phase. `plan` already parallelizes image
-analysis (`-J` overrides the default of at most four workers) and performs the
-unavoidably expensive representative candidate encodes. `run` reuses the exact
+`imgo-plan.json` (and `.imgo-review/` when planned) exists only while a plan
+is pending or incomplete. `i run` deletes both after all jobs finish with zero
+failures, so `i wipe` never deletes an unrun or failed plan by default.
+
+`run --plan` already parallelizes image analysis (`-J` overrides the default of
+at most four workers) and performs the unavoidably expensive representative
+candidate encodes. When running an existing plan, `i run` reuses the exact
 reviewed selected bytes for each representative and transcodes the remaining
 files. If a review artifact is missing or stale, `run` performs that image’s
 normal recipe instead.
@@ -80,7 +103,7 @@ and mtime. `run` validates that manifest before reusing bytes. Changing a
 source, recipe, or reviewed artifact turns reuse into a normal transcode.
 
 Review generation is fully staged before the previous managed directory is
-replaced. An old or unrelated `.imgo-review` requires `plan --force`.
+replaced. An old or unrelated `.imgo-review` requires `run --plan --force`.
 `--force` also disables artifact reuse and performs fresh candidate encodes,
 which is the correct choice after upgrading ImageMagick, avifenc, or cjxl.
 
@@ -248,10 +271,12 @@ The implemented automation intentionally stops at reviewed image conversion:
   require attention;
 - source identity uses size and modification time, not a cryptographic content
   hash;
-- `.imgo-review` is derived state; old `.imgo-cache` directories from the
+- `.imgo-review` is derived state and is removed automatically after a
+  successful reviewed `i run`; old `.imgo-cache` directories from the
   abandoned intermediate design are unused and may be removed;
-- archiving, completion notifications, backup purging, multi-book scheduling,
-  and NAS transfer are not implemented by `imgo`.
+- `i wipe` removes completed `.backup/` directories; archiving, completion
+  notifications, multi-book scheduling, and NAS transfer are not implemented
+  by `imgo`.
 
 These are current limits, not implicit promises hidden behind plan flags.
 
