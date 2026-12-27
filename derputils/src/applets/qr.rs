@@ -1,9 +1,8 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
-use std::process::ExitCode;
 
-use eros::Context as _;
+use anyhow::Context as _;
 use ino_cli as cli;
 use tracing::debug;
 
@@ -28,7 +27,7 @@ pub fn cmd() -> cli::Command<Source> {
     ]))
 }
 
-pub fn run(source: Source) -> eros::Result<ExitCode> {
+pub fn run(source: Source) -> anyhow::Result<()> {
     debug!("read data for QR code");
     let data = match source {
         Source::Clipboard => read_clipboard()?,
@@ -47,36 +46,36 @@ pub fn run(source: Source) -> eros::Result<ExitCode> {
     open_viewer(&svg_path)?;
 
     eprintln!("QR code opened: {}", svg_path.display());
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 /// Reads the clipboard via `wl-paste`, so this works only under Wayland.
-fn read_clipboard() -> eros::Result<String> {
+fn read_clipboard() -> anyhow::Result<String> {
     debug!("data source is clipboard");
     let output = Command::new("wl-paste")
         .arg("--no-newline")
         .output()
         .context("Unable to execute wl-paste")?;
-    eros::ensure!(
+    anyhow::ensure!(
         output.status.success(),
         "wl-paste exited with {}: {}",
         output.status,
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    Ok(String::from_utf8(output.stdout)
-        .context("Clipboard content is not valid UTF-8")?)
+    String::from_utf8(output.stdout)
+        .context("Clipboard content is not valid UTF-8")
 }
 
-fn read_stdin() -> eros::Result<String> {
+fn read_stdin() -> anyhow::Result<String> {
     use std::io;
 
     debug!("data source is stdin");
     // Blocks until EOF, so the user can type a message and press Ctrl-D.
-    Ok(io::read_to_string(io::stdin().lock())
-        .context("Unable to read from stdin")?)
+    io::read_to_string(io::stdin().lock())
+        .context("Unable to read from stdin")
 }
 
-fn render_svg(data: &str) -> eros::Result<String> {
+fn render_svg(data: &str) -> anyhow::Result<String> {
     use qrcode::QrCode;
     use qrcode::render::svg;
     let code =
@@ -91,7 +90,7 @@ fn render_svg(data: &str) -> eros::Result<String> {
 
 /// Temp files are intentionally left behind. `UUIDv7` names avoid
 /// collisions and sort nicely.
-fn write_tempfile(svg: &str) -> eros::Result<PathBuf> {
+fn write_tempfile(svg: &str) -> anyhow::Result<PathBuf> {
     use std::env;
 
     let filename = format!("{NAME}:{}.svg", uuid::Uuid::now_v7());
@@ -100,12 +99,12 @@ fn write_tempfile(svg: &str) -> eros::Result<PathBuf> {
     Ok(path)
 }
 
-fn open_viewer(svg_path: &Path) -> eros::Result<()> {
+fn open_viewer(svg_path: &Path) -> anyhow::Result<()> {
     let status = Command::new("xdg-open")
         .arg(svg_path)
         .status()
         .context("Unable to execute xdg-open")?;
-    eros::ensure!(status.success(), "xdg-open exited with {status}");
+    anyhow::ensure!(status.success(), "xdg-open exited with {status}");
     Ok(())
 }
 

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 
-use eros::Context as _;
+use anyhow::Context as _;
 use ino_cli as cli;
 use ino_cli::Parser;
 use walkdir::WalkDir;
@@ -68,7 +68,7 @@ struct DirArtifacts {
 ///
 /// Returns an error if a target directory cannot be resolved, traversal fails,
 /// or removing an artifact fails.
-pub fn run(options: &Opts) -> eros::Result<Summary> {
+pub fn run(options: &Opts) -> anyhow::Result<Summary> {
     let default_targets = [PathBuf::from(".")];
     let raw_targets = if options.targets.is_empty() {
         default_targets.as_slice()
@@ -81,7 +81,7 @@ pub fn run(options: &Opts) -> eros::Result<Summary> {
         let root = fs_err::canonicalize(raw_target).with_context(|| {
             format!("resolve target {}", raw_target.display())
         })?;
-        eros::ensure!(
+        anyhow::ensure!(
             root.is_dir(),
             "wipe target is not a directory: {}",
             root.display()
@@ -101,7 +101,7 @@ fn collect_artifacts(
     root: &Path,
     recursive: bool,
     discovered: &mut BTreeMap<PathBuf, DirArtifacts>,
-) -> eros::Result<()> {
+) -> anyhow::Result<()> {
     let walker = WalkDir::new(root).follow_links(false);
     let walker = if recursive {
         walker
@@ -157,7 +157,7 @@ fn wipe_directory(
     artifacts: DirArtifacts,
     options: &Opts,
     summary: &mut Summary,
-) -> eros::Result<()> {
+) -> anyhow::Result<()> {
     let entries = [
         (
             artifacts.backup,
@@ -204,7 +204,7 @@ fn remove_path(
     path: &Path,
     is_dir: bool,
     dry_run: bool,
-) -> eros::Result<()> {
+) -> anyhow::Result<()> {
     if dry_run {
         println!("Would remove {}", path.display());
         return Ok(());
@@ -240,7 +240,7 @@ fn print_summary(summary: Summary, dry_run: bool) {
 mod tests {
     use super::*;
 
-    fn write_file(path: &Path, content: &[u8]) -> eros::Result<()> {
+    fn write_file(path: &Path, content: &[u8]) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
             fs_err::create_dir_all(parent)?;
         }
@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn wipe_respects_dry_run_depth_plan_guard_and_all()
-    -> eros::Result<()> {
+    -> anyhow::Result<()> {
         let temporary = tempfile::tempdir()?;
         let root = temporary.path();
         let target = vec![root.to_path_buf()];
@@ -334,7 +334,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn symlink_named_backup_is_neither_followed_nor_removed()
-    -> eros::Result<()> {
+    -> anyhow::Result<()> {
         use std::os::unix::fs as unix_fs;
 
         let temporary = tempfile::tempdir()?;

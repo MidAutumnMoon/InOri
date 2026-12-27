@@ -175,20 +175,20 @@ impl Meta for Avif {
 }
 
 impl Operation for Avif {
-    fn validate(&self) -> eros::Result<()> {
-        eros::ensure!(
+    fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
             self.quality <= 100,
             "AVIF quality must be in 0..=100"
         );
-        eros::ensure!(
+        anyhow::ensure!(
             matches!(self.depth, 8 | 10 | 12),
             "AVIF depth must be 8, 10, or 12"
         );
-        eros::ensure!(self.speed <= 10, "AVIF speed must be in 0..=10");
+        anyhow::ensure!(self.speed <= 10, "AVIF speed must be in 0..=10");
         Ok(())
     }
 
-    fn run(&self, input: &Path, output: &Path) -> eros::Result<Outcome> {
+    fn run(&self, input: &Path, output: &Path) -> anyhow::Result<Outcome> {
         self.validate()?;
 
         let mut command = Tool::AvifEnc.command();

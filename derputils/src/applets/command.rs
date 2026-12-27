@@ -42,13 +42,14 @@ pub fn cli() -> Command<Action> {
         .parser(applets)
 }
 
-pub fn run(action: Action) -> eros::Result<ExitCode> {
+pub fn run(action: Action) -> anyhow::Result<ExitCode> {
     match action {
-        Action::Qr(source) => qr::run(source),
-        Action::Uuid7 => Ok(uuid7::run()),
-        Action::Upwards => upwards::run(),
-        Action::Hops(program) => hops::run(&program),
+        Action::Qr(source) => qr::run(source)?,
+        Action::Uuid7 => uuid7::run(),
+        Action::Upwards => return upwards::run(),
+        Action::Hops(program) => hops::run(&program)?,
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]

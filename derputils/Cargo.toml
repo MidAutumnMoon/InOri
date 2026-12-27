@@ -12,10 +12,10 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 anstream.workspace = true
 anstyle.workspace = true
 ino_cli.workspace = true
-eros.workspace = true
 fs-err.workspace = true
 ino_tracing.workspace = true
 qrcode = { version = "0", default-features = false, features = ["svg", "std"] }

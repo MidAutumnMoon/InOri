@@ -25,7 +25,6 @@ InOri is a Rust workspace monorepo containing CLI tools and shared utility crate
 ## Repo conventions
 
 - This is a Rust cargo workspace.
-- Use [`eros`](https://docs.rs/eros/) for application, and [`thiserror`](https://docs.rs/thiserror/) for library. Avoid `unwrap()` and `panic` outside tests.
 - Use [`indoc`](https://docs.rs/indoc/) for multi-line strings.
 - Use `tracing` for logging.
 - Use `ino_cli` to handle CLI parsing.

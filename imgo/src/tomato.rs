@@ -13,7 +13,7 @@
 
 #![warn(clippy::arithmetic_side_effects)]
 
-use eros::Context as _;
+use anyhow::Context as _;
 use image::RgbaImage;
 
 /// One axis of the traversal grid.
@@ -132,10 +132,9 @@ fn offset(pixel_count: usize, key: f64) -> usize {
 }
 
 /// Converts a dimension to `usize` as the traversal's index type.
-fn to_index(dimension: u32, name: &str) -> eros::Result<usize> {
-    let index = usize::try_from(dimension)
-        .with_context(|| format!("{name} does not fit in `usize`"))?;
-    Ok(index)
+fn to_index(dimension: u32, name: &str) -> anyhow::Result<usize> {
+    usize::try_from(dimension)
+        .with_context(|| format!("{name} does not fit in `usize`"))
 }
 
 /// Greatest common divisor (Euclidean algorithm).
@@ -159,8 +158,8 @@ fn gcd(mut left: usize, mut right: usize) -> usize {
 /// Returns an error if either dimension is zero or if the traversal's
 /// index arithmetic overflows (the latter cannot happen for dimensions
 /// whose pixel buffer fits in memory).
-pub fn gilbert2d(width: u32, height: u32) -> eros::Result<Vec<usize>> {
-    eros::ensure!(
+pub fn gilbert2d(width: u32, height: u32) -> anyhow::Result<Vec<usize>> {
+    anyhow::ensure!(
         width != 0 && height != 0,
         "dimensions must be non-zero"
     );
@@ -173,10 +172,10 @@ pub fn gilbert2d(width: u32, height: u32) -> eros::Result<Vec<usize>> {
 fn gilbert2d_usize(
     width: usize,
     height: usize,
-) -> eros::Result<Vec<usize>> {
+) -> anyhow::Result<Vec<usize>> {
     let pixel_count = width
         .checked_mul(height)
-        .ok_or_else(|| eros::error!("pixel count overflows `usize`"))?;
+        .context("pixel count overflows `usize`")?;
 
     let mut curve = Vec::with_capacity(pixel_count);
     let origin = Cursor { x: 0, y: 0 };
@@ -195,9 +194,7 @@ fn gilbert2d_usize(
     } else {
         generate2d(&mut curve, width, origin, y_side, x_side)
     };
-    traversal.ok_or_else(|| {
-        eros::error!("traversal exceeded the index space")
-    })?;
+    traversal.context("traversal exceeded the index space")?;
     Ok(curve)
 }
 
@@ -298,8 +295,8 @@ pub fn scramble_rgba(
     height: u32,
     key: f64,
     encrypt: bool,
-) -> eros::Result<()> {
-    eros::ensure!(
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
         key.is_finite() && key >= 0.0,
         "key must be finite and non-negative (got {key})"
     );
@@ -308,11 +305,11 @@ pub fn scramble_rgba(
         (to_index(width, "width")?, to_index(height, "height")?);
     let pixel_count = width
         .checked_mul(height)
-        .ok_or_else(|| eros::error!("pixel count overflows `usize`"))?;
+        .context("pixel count overflows `usize`")?;
     let byte_count = pixel_count
         .checked_mul(4)
-        .ok_or_else(|| eros::error!("byte count overflows `usize`"))?;
-    eros::ensure!(
+        .context("byte count overflows `usize`")?;
+    anyhow::ensure!(
         pixels.len() == byte_count,
         "expected exactly {byte_count} bytes for {width}×{height} RGBA8, got {}",
         pixels.len()
@@ -331,10 +328,8 @@ pub fn scramble_rgba(
         remainder.is_empty(),
         "RGBA8 pixel buffer length was validated as a multiple of 4"
     );
-    shift_cycles(pixels, &positions, off, encrypt).ok_or_else(|| {
-        eros::error!("permutation index exceeded bounds")
-    })?;
-    Ok(())
+    shift_cycles(pixels, &positions, off, encrypt)
+        .context("permutation index exceeded bounds")
 }
 
 /// Applies the cyclic shift by `off` along `positions` in place.
@@ -399,7 +394,7 @@ pub fn scramble_image(
     img: &mut RgbaImage,
     key: f64,
     encrypt: bool,
-) -> eros::Result<()> {
+) -> anyhow::Result<()> {
     let (width, height) = img.dimensions();
     scramble_rgba(img.as_mut(), width, height, key, encrypt)
 }

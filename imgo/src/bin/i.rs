@@ -134,18 +134,14 @@ fn main() -> ExitCode {
     let _log_guard = ino_tracing::init_tracing_subscriber();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
-        #[expect(
-            clippy::use_debug,
-            reason = "eros renders context frames only via Debug"
-        )]
         Err(error) => {
-            eprintln!("{error:#?}");
+            eprintln!("{error:#}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn run() -> eros::Result<()> {
+fn run() -> anyhow::Result<()> {
     let options = cli().parse_or_exit();
 
     match Resource::NOFILE.get() {
@@ -158,44 +154,39 @@ fn run() -> eros::Result<()> {
     }
 
     match options {
-        CliOpts::Run(options) => run_automation(&options),
+        CliOpts::Run(options) => run_automation(&options)?,
         CliOpts::Wipe(options) => {
             run_wipe(&options)?;
-            Ok(())
         }
         CliOpts::Avif { transcoder, shared } => {
             run_pipeline_recipe(
                 &shared,
                 Recipe::single(Step::Avif(transcoder)),
             )?;
-            Ok(())
         }
         CliOpts::Jxl { transcoder, shared } => {
             run_pipeline_recipe(
                 &shared,
                 Recipe::single(Step::Jxl(transcoder)),
             )?;
-            Ok(())
         }
         CliOpts::Denoise { transcoder, shared } => {
             run_pipeline_recipe(
                 &shared,
                 Recipe::single(Step::Denoise(transcoder)),
             )?;
-            Ok(())
         }
         CliOpts::CleanScan { transcoder, shared } => {
             run_pipeline_recipe(
                 &shared,
                 Recipe::single(Step::CleanScan(transcoder)),
             )?;
-            Ok(())
         }
         CliOpts::Tomato { tomato, shared } => {
             run_pipeline_pixel(&shared, &tomato)?;
-            Ok(())
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

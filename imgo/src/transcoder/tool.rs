@@ -1,6 +1,6 @@
 use std::process::Command;
 
-use eros::Context as _;
+use anyhow::Context as _;
 
 /// External programs used by recipe steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,7 +41,7 @@ impl Tool {
     ///
     /// Returns an error when the executable cannot be spawned or its version
     /// probe exits unsuccessfully.
-    pub fn verify(self) -> eros::Result<()> {
+    pub fn verify(self) -> anyhow::Result<()> {
         let mut command = self.command();
         command.arg(match self {
             Self::Magick => "-version",
@@ -50,7 +50,7 @@ impl Tool {
         let output = command
             .output()
             .with_context(|| format!("spawn {}", self.name()))?;
-        eros::ensure!(
+        anyhow::ensure!(
             output.status.success(),
             "{} failed its version probe (exit {:?}):\n{}",
             self.name(),

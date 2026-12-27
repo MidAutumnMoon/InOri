@@ -9,9 +9,8 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::ExitCode;
 
-use eros::Context as _;
+use anyhow::Context as _;
 use ino_cli as cli;
 use ino_cli::Command;
 use tracing::debug;
@@ -31,7 +30,7 @@ pub fn cmd() -> Command<String> {
 }
 
 #[instrument]
-pub fn run(program: &str) -> eros::Result<ExitCode> {
+pub fn run(program: &str) -> anyhow::Result<()> {
     let starter = if program.contains('/') {
         AbsolutePath::resolve(Path::new(program))?
     } else {
@@ -48,9 +47,7 @@ pub fn run(program: &str) -> eros::Result<ExitCode> {
     match fs_err::symlink_metadata(&starter) {
         Ok(_) => {}
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Err(eros::error!(
-                r#"Path "{starter}" does not exist"#
-            ));
+            anyhow::bail!(r#"Path "{starter}" does not exist"#);
         }
         Err(err) => return Err(err.into()),
     }
@@ -59,7 +56,7 @@ pub fn run(program: &str) -> eros::Result<ExitCode> {
         explain_path(hop?);
     }
 
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 /// A `PathBuf` guaranteed to be absolute and cleaned
@@ -68,7 +65,7 @@ pub fn run(program: &str) -> eros::Result<ExitCode> {
 struct AbsolutePath(PathBuf);
 
 impl AbsolutePath {
-    fn resolve(path: &Path) -> eros::Result<Self> {
+    fn resolve(path: &Path) -> anyhow::Result<Self> {
         use std::env;
 
         let absolute = if path.is_absolute() {
@@ -146,7 +143,7 @@ impl SymlinkAncestor {
 }
 
 impl Iterator for SymlinkAncestor {
-    type Item = eros::Result<AbsolutePath>;
+    type Item = anyhow::Result<AbsolutePath>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let _s = tracing::debug_span!("symlink_iter_next").entered();
@@ -156,14 +153,14 @@ impl Iterator for SymlinkAncestor {
 
         if self.visited_paths.contains(&current) {
             debug!("Already visited this path");
-            return Some(Err(eros::error!(
+            return Some(Err(anyhow::anyhow!(
                 r#"Symlink loop detected, path: "{current}""#
             )));
         }
 
         if current.is_symlink() {
             if self.symlink_followed >= MAX_SYMLINK_FOLLOWS {
-                return Some(Err(eros::error!(
+                return Some(Err(anyhow::anyhow!(
                     "Exceeded the maximum symlink follows allowed"
                 )));
             }
@@ -275,7 +272,7 @@ mod test {
         assert!(result.is_err_and(|early| early.is_stderr()));
     }
 
-    fn walk(start: &Path) -> eros::Result<Vec<AbsolutePath>> {
+    fn walk(start: &Path) -> anyhow::Result<Vec<AbsolutePath>> {
         let starter = AbsolutePath::resolve(start)?;
         SymlinkAncestor::new(starter).collect()
     }

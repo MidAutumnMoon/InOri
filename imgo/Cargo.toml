@@ -10,9 +10,9 @@ rust-version.workspace = true
 [lib]
 
 [dependencies]
+anyhow.workspace = true
 anstream.workspace = true
 anstyle.workspace = true
-eros.workspace = true
 fs-err.workspace = true
 image = { workspace = true }
 indicatif.workspace = true

@@ -1,4 +1,4 @@
-use eros::Context as _;
+use anyhow::Context as _;
 use indicatif::ProgressBar;
 use indicatif::ProgressStyle;
 
@@ -19,9 +19,9 @@ use crate::lore::RPG_HEADER_LEN;
 pub fn decrypt(
     asset: &EncryptedAsset,
     method: &DecryptAction,
-) -> eros::Result<()> {
+) -> anyhow::Result<()> {
     if matches!(method, DecryptAction::Light) && !asset.is_png() {
-        eros::bail!(
+        anyhow::bail!(
             "light mode only supports PNG, got {:?}",
             asset.kind()
         );
@@ -29,11 +29,11 @@ pub fn decrypt(
 
     let mut content = fs_err::read(asset.path())?;
 
-    eros::ensure!(
+    anyhow::ensure!(
         content.len() >= RPG_HEADER_LEN + ENCRYPTED_PART_LEN,
         "Insufficient data to decode"
     );
-    eros::ensure!(
+    anyhow::ensure!(
         content
             .get(..RPG_HEADER_LEN)
             .is_some_and(|header| header == RPG_HEADER),
@@ -75,7 +75,7 @@ pub fn decrypt(
 pub fn run(
     assets: &[EncryptedAsset],
     method: &DecryptAction,
-) -> eros::Result<()> {
+) -> anyhow::Result<()> {
     use anstyle::AnsiColor;
     use anstyle::Style;
     use rayon::prelude::*;
@@ -106,7 +106,7 @@ pub fn run(
                 Err(err) => {
                     pb.suspend(|| {
                         anstream::eprintln!(
-                            "{ERROR_STYLE}(err) {}: {err}{ERROR_STYLE:#}",
+                            "{ERROR_STYLE}(err) {}: {err:#}{ERROR_STYLE:#}",
                             asset.path().display()
                         );
                     });
@@ -121,7 +121,7 @@ pub fn run(
         Ok(())
     } else {
         pb.finish_and_clear();
-        eros::bail!(
+        anyhow::bail!(
             "{failed} of {} file(s) failed to decrypt",
             assets.len()
         )

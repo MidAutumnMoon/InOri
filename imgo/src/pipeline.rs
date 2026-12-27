@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anstyle::AnsiColor;
 use anstyle::Style;
-use eros::Context as _;
+use anyhow::Context as _;
 use fs_err::OpenOptions;
 use indicatif::ProgressBar;
 use indicatif::ProgressStyle;
@@ -145,7 +145,7 @@ pub fn run_jobs(
     jobs: Vec<Job>,
     no_backup: bool,
     parallelism: NonZeroU64,
-) -> eros::Result<BatchSummary> {
+) -> anyhow::Result<BatchSummary> {
     let mut tools = BTreeSet::new();
     let mut validated = Vec::with_capacity(jobs.len());
     for job in jobs {
@@ -156,7 +156,7 @@ pub fn run_jobs(
                 format!("validate recipe for {}", job.image.path.display())
             })?;
         if let Some(reviewed) = &job.reviewed_output {
-            eros::ensure!(
+            anyhow::ensure!(
                 fs_err::metadata(reviewed).is_ok_and(|metadata| {
                     metadata.is_file() && metadata.len() > 0
                 }),
@@ -202,10 +202,10 @@ pub fn run_jobs(
 pub fn run_pipeline_recipe(
     shared: &SharedOpts,
     recipe: Recipe,
-) -> eros::Result<BatchSummary> {
+) -> anyhow::Result<BatchSummary> {
     let first = recipe
         .first_input_formats()
-        .ok_or_else(|| eros::error!("recipe has no first step"))?;
+        .context("recipe has no first step")?;
     let (workspace, images) = collect_for(shared, first)?;
     let parallelism = shared.jobs.unwrap_or_else(|| recipe.default_jobs());
     let recipe = Arc::new(recipe);
@@ -230,7 +230,7 @@ pub fn run_pipeline_recipe(
 pub fn run_pipeline_pixel(
     shared: &SharedOpts,
     transcoder: &dyn Pixel,
-) -> eros::Result<BatchSummary> {
+) -> anyhow::Result<BatchSummary> {
     anstream::eprintln!(
         "{WARN_STYLE}[Transcoder is {}]{WARN_STYLE:#}",
         transcoder.id()
@@ -281,7 +281,7 @@ pub fn run_pipeline_pixel(
 fn collect_for(
     shared: &SharedOpts,
     input_formats: &[ImageFormat],
-) -> eros::Result<(PathBuf, Vec<Image>)> {
+) -> anyhow::Result<(PathBuf, Vec<Image>)> {
     use std::env;
     use std::io;
 
@@ -332,12 +332,12 @@ fn orchestrate<T, ImageOf, OutputOf, Execute>(
     image_of: ImageOf,
     output_of: OutputOf,
     execute: Execute,
-) -> eros::Result<BatchSummary>
+) -> anyhow::Result<BatchSummary>
 where
     T: Send + Sync,
     ImageOf: Fn(&T) -> &Image + Send + Sync,
     OutputOf: Fn(&T) -> ImageFormat + Send + Sync,
-    Execute: Fn(&T, &Path, &Path) -> eros::Result<Outcome> + Send + Sync,
+    Execute: Fn(&T, &Path, &Path) -> anyhow::Result<Outcome> + Send + Sync,
 {
     if items.is_empty() {
         anstream::eprintln!(
@@ -404,7 +404,7 @@ where
                     Err(error) => {
                         bar.suspend(|| {
                             anstream::eprintln!(
-                                "{ERROR_STYLE}Failed to process {}: {error:#?}{ERROR_STYLE:#}",
+                                "{ERROR_STYLE}Failed to process {}: {error:#}{ERROR_STYLE:#}",
                                 image.path.display()
                             );
                         });
@@ -426,7 +426,7 @@ where
             JobStatus::Failed => failed += 1,
         }
     }
-    eros::ensure!(
+    anyhow::ensure!(
         failed == 0,
         "{failed} image(s) failed; completed outputs remain resumable"
     );
@@ -439,7 +439,7 @@ fn preflight_states<T, ImageOf, OutputOf>(
     no_backup: bool,
     image_of: &ImageOf,
     output_of: &OutputOf,
-) -> eros::Result<Vec<PreparedState>>
+) -> anyhow::Result<Vec<PreparedState>>
 where
     ImageOf: Fn(&T) -> &Image,
     OutputOf: Fn(&T) -> ImageFormat,
@@ -453,7 +453,7 @@ where
             destinations.insert(destination.clone(), image.path.clone())
             && previous != image.path
         {
-            eros::bail!(
+            anyhow::bail!(
                 "{} and {} both map to output {}",
                 previous.display(),
                 image.path.display(),
@@ -475,7 +475,7 @@ fn prepare_state(
     image: &Image,
     destination: PathBuf,
     no_backup: bool,
-) -> eros::Result<PreparedState> {
+) -> anyhow::Result<PreparedState> {
     let source = &image.path;
     let backup = backup_path(workspace, source);
     let source_exists = source.is_file();
@@ -484,12 +484,12 @@ fn prepare_state(
     let destination_exists = destination.is_file();
 
     if no_backup {
-        eros::ensure!(
+        anyhow::ensure!(
             source_exists,
             "source is missing: {}",
             source.display()
         );
-        eros::ensure!(
+        anyhow::ensure!(
             same_path || !destination_exists,
             "output already exists: {}",
             destination.display()
@@ -504,7 +504,7 @@ fn prepare_state(
     if same_path {
         return match (source_exists, backup_exists) {
             (true, true) => {
-                eros::ensure!(
+                anyhow::ensure!(
                     fs_err::metadata(source)?.len() > 0,
                     "completed output is empty: {}",
                     source.display()
@@ -522,7 +522,7 @@ fn prepare_state(
                 source_commit: SourceCommit::Keep,
             })),
             (false, false) => {
-                eros::bail!(
+                anyhow::bail!(
                     "source and backup are missing: {}",
                     source.display()
                 )
@@ -537,7 +537,7 @@ fn prepare_state(
             source_commit: SourceCommit::MoveToBackup(backup),
         })),
         (false, true, true) => {
-            eros::ensure!(
+            anyhow::ensure!(
                 fs_err::metadata(&destination)?.len() > 0,
                 "completed output is empty: {}",
                 destination.display()
@@ -549,21 +549,21 @@ fn prepare_state(
             destination,
             source_commit: SourceCommit::Keep,
         })),
-        (true, _, true) => eros::bail!(
+        (true, _, true) => anyhow::bail!(
             "refusing to overwrite existing output {} while source {} remains",
             destination.display(),
             source.display()
         ),
-        (true, true, false) => eros::bail!(
+        (true, true, false) => anyhow::bail!(
             "both source and backup exist for {}; resolve the stale backup first",
             source.display()
         ),
-        (false, false, true) => eros::bail!(
+        (false, false, true) => anyhow::bail!(
             "output {} exists but neither source nor backup can prove it belongs to the job",
             destination.display()
         ),
         (false, false, false) => {
-            eros::bail!(
+            anyhow::bail!(
                 "source and backup are missing: {}",
                 source.display()
             )
@@ -575,8 +575,8 @@ fn process_one(
     image: &Image,
     pending: PendingJob,
     bar: &ProgressBar,
-    execute: impl FnOnce(&Path, &Path) -> eros::Result<Outcome>,
-) -> eros::Result<Outcome> {
+    execute: impl FnOnce(&Path, &Path) -> anyhow::Result<Outcome>,
+) -> anyhow::Result<Outcome> {
     let PendingJob {
         input,
         destination,
@@ -588,9 +588,9 @@ fn process_one(
             image.path.display()
         );
     });
-    let parent = destination.parent().ok_or_else(|| {
-        eros::error!("destination has no parent directory")
-    })?;
+    let parent = destination
+        .parent()
+        .context("destination has no parent directory")?;
     let suffix = destination
         .extension()
         .and_then(|extension| extension.to_str())
@@ -608,7 +608,7 @@ fn process_one(
         Outcome::Produced(warnings) => warnings,
     };
     let metadata = fs_err::metadata(temporary.path())?;
-    eros::ensure!(
+    anyhow::ensure!(
         metadata.len() > 0,
         "encoder produced an empty output for {}",
         image.path.display()
@@ -640,7 +640,7 @@ fn process_one(
     Ok(Outcome::Produced(warnings))
 }
 
-fn progress_bar(length: usize) -> eros::Result<ProgressBar> {
+fn progress_bar(length: usize) -> anyhow::Result<ProgressBar> {
     let bar = ProgressBar::new(u64::try_from(length)?);
     let style = ProgressStyle::with_template(
         "{spinner:.green} [{elapsed_precise}] [{bar:40.blue/gray}] {pos}/{len} ({eta})",
@@ -663,7 +663,7 @@ mod tests {
     use crate::transcoder::avif::Avif;
 
     #[test]
-    fn commits_once_and_resumes_from_backup_state() -> eros::Result<()> {
+    fn commits_once_and_resumes_from_backup_state() -> anyhow::Result<()> {
         let temporary = tempfile::tempdir()?;
         let workspace = temporary.path();
         let source = workspace.join("page.png");
@@ -711,9 +711,9 @@ mod tests {
             NonZeroU64::MIN,
             |image| image,
             |_| ImageFormat::AVIF,
-            |_, _, _| -> eros::Result<Outcome> {
+            |_, _, _| -> anyhow::Result<Outcome> {
                 calls.fetch_add(1, Ordering::Relaxed);
-                eros::bail!("completed work must not execute again")
+                anyhow::bail!("completed work must not execute again")
             },
         )?;
         assert_eq!(resumed_summary.processed, 0);
@@ -723,8 +723,8 @@ mod tests {
     }
 
     #[test]
-    fn one_failure_does_not_cancel_independent_images() -> eros::Result<()>
-    {
+    fn one_failure_does_not_cancel_independent_images()
+    -> anyhow::Result<()> {
         let temporary = tempfile::tempdir()?;
         let workspace = temporary.path();
         let failed = workspace.join("a.png");
@@ -748,7 +748,7 @@ mod tests {
             |_| ImageFormat::AVIF,
             |image, _, output| {
                 if image.path == failed {
-                    eros::bail!("deliberate failure");
+                    anyhow::bail!("deliberate failure");
                 }
                 fs_err::write(output, b"encoded")?;
                 Ok(Outcome::produced())
@@ -764,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn declined_inputs_stay_untouched() -> eros::Result<()> {
+    fn declined_inputs_stay_untouched() -> anyhow::Result<()> {
         let temporary = tempfile::tempdir()?;
         let workspace = temporary.path();
         let source = workspace.join("page.png");
@@ -794,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_bytes_override_clean_scan_color_gate() -> eros::Result<()>
+    fn reviewed_bytes_override_clean_scan_color_gate() -> anyhow::Result<()>
     {
         use crate::transcoder::magick::CleanScan;
 
@@ -832,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_candidate_commits_without_reencoding() -> eros::Result<()>
+    fn reviewed_candidate_commits_without_reencoding() -> anyhow::Result<()>
     {
         let temporary = tempfile::tempdir()?;
         let workspace = temporary.path();

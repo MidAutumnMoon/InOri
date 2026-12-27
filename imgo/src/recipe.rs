@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::path::Path;
 
-use eros::Context as _;
+use anyhow::Context as _;
 use serde::Deserialize;
 use serde::Serialize;
 use tempfile::Builder;
@@ -76,7 +76,7 @@ impl Step {
         }
     }
 
-    fn validate(&self) -> eros::Result<()> {
+    fn validate(&self) -> anyhow::Result<()> {
         match self {
             Self::Avif(step) => step.validate(),
             Self::Jxl(step) => step.validate(),
@@ -86,7 +86,7 @@ impl Step {
         }
     }
 
-    fn run(&self, input: &Path, output: &Path) -> eros::Result<Outcome> {
+    fn run(&self, input: &Path, output: &Path) -> anyhow::Result<Outcome> {
         match self {
             Self::Avif(step) => step.run(input, output),
             Self::Jxl(step) => step.run(input, output),
@@ -144,13 +144,13 @@ impl Recipe {
     pub fn validate_for(
         &self,
         input_format: ImageFormat,
-    ) -> eros::Result<ImageFormat> {
-        eros::ensure!(!self.steps.is_empty(), "recipe has no steps");
+    ) -> anyhow::Result<ImageFormat> {
+        anyhow::ensure!(!self.steps.is_empty(), "recipe has no steps");
         let mut format = input_format;
         for step in &self.steps {
             step.validate()
                 .with_context(|| format!("invalid {} step", step.id()))?;
-            eros::ensure!(
+            anyhow::ensure!(
                 step.input_formats().contains(&format),
                 "{} does not accept {:?} input produced before it",
                 step.id(),
@@ -180,7 +180,7 @@ impl Recipe {
         input: &Path,
         input_format: ImageFormat,
         output: &Path,
-    ) -> eros::Result<Outcome> {
+    ) -> anyhow::Result<Outcome> {
         self.validate_for(input_format)?;
 
         let mut current: Option<NamedTempFile> = None;
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     #[expect(clippy::panic_in_result_fn, reason = "test assertions")]
-    fn a_declining_step_stops_the_recipe() -> eros::Result<()> {
+    fn a_declining_step_stops_the_recipe() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let source = directory.path().join("color.png");
         let output = directory.path().join("out.jxl");

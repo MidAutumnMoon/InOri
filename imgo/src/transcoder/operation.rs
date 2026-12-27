@@ -41,7 +41,7 @@ pub trait Operation: Meta {
     ///
     /// Returns an error when the configuration contains an invalid or ignored
     /// parameter combination.
-    fn validate(&self) -> eros::Result<()> {
+    fn validate(&self) -> anyhow::Result<()> {
         Ok(())
     }
 
@@ -51,7 +51,7 @@ pub trait Operation: Meta {
     ///
     /// Returns an error when parameters are invalid, process execution fails,
     /// or the output cannot be materialized.
-    fn run(&self, input: &Path, output: &Path) -> eros::Result<Outcome>;
+    fn run(&self, input: &Path, output: &Path) -> anyhow::Result<Outcome>;
 
     fn required_tools(&self, tools: &mut BTreeSet<Tool>);
 }
@@ -64,5 +64,5 @@ pub trait Pixel: Meta {
     /// # Errors
     ///
     /// Returns an error when parameters or image dimensions are invalid.
-    fn transform(&self, img: &mut RgbaImage) -> eros::Result<()>;
+    fn transform(&self, img: &mut RgbaImage) -> anyhow::Result<()>;
 }

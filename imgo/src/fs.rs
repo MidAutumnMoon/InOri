@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-use eros::Context as _;
+use anyhow::Context as _;
 use tracing::debug;
 use tracing::instrument;
 use walkdir::DirEntry;
@@ -24,11 +24,11 @@ pub fn collect_images(
     workspace: &Path,
     formats: &[ImageFormat],
     recursive: bool,
-) -> eros::Result<Vec<Image>> {
-    eros::ensure!(!formats.is_empty(), "image formats cannot be empty");
+) -> anyhow::Result<Vec<Image>> {
+    anyhow::ensure!(!formats.is_empty(), "image formats cannot be empty");
     let workspace =
         fs_err::canonicalize(workspace).context("resolve workspace")?;
-    eros::ensure!(workspace.is_dir(), "workspace is not a directory");
+    anyhow::ensure!(workspace.is_dir(), "workspace is not a directory");
 
     let walker = WalkDir::new(&workspace).follow_links(false);
     let walker = if recursive {
@@ -82,7 +82,7 @@ pub fn selected_image(
     workspace: &Path,
     selected: &Path,
     accepted: &[ImageFormat],
-) -> eros::Result<Image> {
+) -> anyhow::Result<Image> {
     let path = if selected.is_absolute() {
         selected.to_path_buf()
     } else {
@@ -90,15 +90,15 @@ pub fn selected_image(
     };
     let path =
         fs_err::canonicalize(&path).context("resolve selected image")?;
-    eros::ensure!(
+    anyhow::ensure!(
         path.is_file(),
         "selection is not a file: {}",
         path.display()
     );
-    let format = ImageFormat::from_path(&path).ok_or_else(|| {
-        eros::error!("unsupported image extension: {}", path.display())
+    let format = ImageFormat::from_path(&path).with_context(|| {
+        format!("unsupported image extension: {}", path.display())
     })?;
-    eros::ensure!(
+    anyhow::ensure!(
         accepted.contains(&format),
         "format {:?} of {} is not accepted by this recipe",
         format,

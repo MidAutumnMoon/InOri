@@ -8,7 +8,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use eros::Context as _;
+use anyhow::Context as _;
 use ino_cli::Command;
 use tracing::debug;
 use tracing::instrument;
@@ -24,7 +24,7 @@ pub fn cmd() -> Command<()> {
 }
 
 #[instrument]
-pub fn run() -> eros::Result<ExitCode> {
+pub fn run() -> anyhow::Result<ExitCode> {
     let cwd = current_dir().context("Failed to get CWD")?;
     let toplevel = find_toplevel(&cwd)?;
     debug!(?toplevel);
@@ -38,7 +38,7 @@ pub fn run() -> eros::Result<ExitCode> {
 
 /// Writes `toplevel` to stdout as raw bytes. Callers consume the output
 /// as a path, and `Display` would lossily replace non-UTF-8 path bytes.
-fn print_toplevel(toplevel: &Path) -> eros::Result<()> {
+fn print_toplevel(toplevel: &Path) -> anyhow::Result<()> {
     use std::io::Write as _;
     use std::io::stdout;
 
@@ -50,7 +50,7 @@ fn print_toplevel(toplevel: &Path) -> eros::Result<()> {
 }
 
 #[instrument]
-fn find_toplevel(cwd: &Path) -> eros::Result<Option<PathBuf>> {
+fn find_toplevel(cwd: &Path) -> anyhow::Result<Option<PathBuf>> {
     // Heuristics run cheapest-first: pure path comparison before parent
     // traversal with IO.
     if let Ok(relative_to_store) = cwd.strip_prefix(NIX_STORE) {

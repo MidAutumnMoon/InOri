@@ -4,7 +4,7 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::str::FromStr;
 
-use eros::Context as _;
+use anyhow::Context as _;
 use ino_cli as cli;
 use ino_cli::Choice;
 use ino_cli::Parser;
@@ -145,22 +145,22 @@ impl Meta for Denoise {
 }
 
 impl Operation for Denoise {
-    fn validate(&self) -> eros::Result<()> {
-        eros::ensure!(
+    fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
             !self
                 .strength
                 .as_deref()
                 .is_some_and(|strength| strength.trim().is_empty()),
             "denoise strength cannot be empty"
         );
-        eros::ensure!(
+        anyhow::ensure!(
             !(self.mode == Mode::Despeckle && self.strength.is_some()),
             "despeckle does not accept --strength"
         );
         Ok(())
     }
 
-    fn run(&self, input: &Path, output: &Path) -> eros::Result<Outcome> {
+    fn run(&self, input: &Path, output: &Path) -> anyhow::Result<Outcome> {
         self.validate()?;
         let mut command = Tool::Magick.command();
         command.arg(input);
@@ -298,7 +298,7 @@ impl Meta for FlattenSandTone {
 }
 
 impl Operation for FlattenSandTone {
-    fn run(&self, input: &Path, output: &Path) -> eros::Result<Outcome> {
+    fn run(&self, input: &Path, output: &Path) -> anyhow::Result<Outcome> {
         let (width, height) = image::image_dimensions(input)
             .with_context(|| {
                 format!("read dimensions of {}", input.display())
@@ -490,7 +490,10 @@ impl Meta for CleanScan {
 }
 
 impl CleanScan {
-    fn color_refusal(&self, input: &Path) -> eros::Result<Option<String>> {
+    fn color_refusal(
+        &self,
+        input: &Path,
+    ) -> anyhow::Result<Option<String>> {
         if self.allow_color {
             return Ok(None);
         }
@@ -508,23 +511,23 @@ impl CleanScan {
 }
 
 impl Operation for CleanScan {
-    fn validate(&self) -> eros::Result<()> {
-        eros::ensure!(
+    fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
             self.black_threshold <= 100,
             "clean-scan black threshold must be in 0..=100"
         );
-        eros::ensure!(
+        anyhow::ensure!(
             self.white_threshold <= 100,
             "clean-scan white threshold must be in 0..=100"
         );
-        eros::ensure!(
+        anyhow::ensure!(
             self.black_threshold < self.white_threshold,
             "clean-scan black threshold must be less than white threshold"
         );
         Ok(())
     }
 
-    fn run(&self, input: &Path, output: &Path) -> eros::Result<Outcome> {
+    fn run(&self, input: &Path, output: &Path) -> anyhow::Result<Outcome> {
         self.validate()?;
         if let Some(reason) = self.color_refusal(input)? {
             return Ok(Outcome::Skipped(reason));
@@ -611,9 +614,9 @@ mod tests {
     }
 
     #[test]
-    fn clean_scan_validation() -> eros::Result<()> {
+    fn clean_scan_validation() -> anyhow::Result<()> {
         let defaults = CleanScan::default();
-        eros::ensure!(
+        anyhow::ensure!(
             defaults
                 == CleanScan {
                     black_threshold: 2,
@@ -653,7 +656,7 @@ mod tests {
                 ..CleanScan::default()
             },
         ] {
-            eros::ensure!(
+            anyhow::ensure!(
                 bad.validate().is_err(),
                 "expected invalid thresholds to be rejected: {bad:?}"
             );
@@ -663,7 +666,7 @@ mod tests {
 
     #[test]
     #[expect(clippy::panic_in_result_fn, reason = "test assertions")]
-    fn clean_scan_declines_color_content() -> eros::Result<()> {
+    fn clean_scan_declines_color_content() -> anyhow::Result<()> {
         use image::Rgba;
         use image::RgbaImage;
 

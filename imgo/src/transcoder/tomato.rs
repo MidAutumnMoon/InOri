@@ -46,17 +46,17 @@ impl Tomato {
     ///
     /// Returns an error if neither or both of `--encrypt` / `--decrypt`
     /// are set.
-    pub fn mode(&self) -> eros::Result<bool> {
+    pub fn mode(&self) -> anyhow::Result<bool> {
         match (self.encrypt, self.decrypt) {
             (true, false) => Ok(true),
             (false, true) => Ok(false),
             (false, false) => {
-                eros::bail!(
+                anyhow::bail!(
                     "Exactly one of --encrypt / --decrypt is required"
                 )
             }
             (true, true) => {
-                eros::bail!(
+                anyhow::bail!(
                     "--encrypt and --decrypt are mutually exclusive"
                 )
             }
@@ -96,7 +96,7 @@ impl Meta for Tomato {
 }
 
 impl Pixel for Tomato {
-    fn transform(&self, img: &mut RgbaImage) -> eros::Result<()> {
+    fn transform(&self, img: &mut RgbaImage) -> anyhow::Result<()> {
         let encrypt = self.mode()?;
         scramble_image(img, self.key, encrypt)
     }

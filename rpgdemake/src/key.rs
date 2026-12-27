@@ -1,4 +1,4 @@
-use eros::Context as _;
+use anyhow::Context as _;
 use tracing::debug;
 
 use crate::lore::ENCRYPTED_PART_LEN;
@@ -25,8 +25,8 @@ pub struct Key {
 
 impl Key {
     /// Decode a hex-encoded encryption key string.
-    fn from_hex(raw_key: &str) -> eros::Result<Self> {
-        eros::ensure!(
+    fn from_hex(raw_key: &str) -> anyhow::Result<Self> {
+        anyhow::ensure!(
             raw_key.len() == 2 * KEY_LEN,
             "\"{raw_key}\" is not a valid encryption key. \
              Maybe it's fake, obfuscated or broken."
@@ -38,7 +38,7 @@ impl Key {
             let (Some(high), Some(low)) =
                 (hex_nibble(high), hex_nibble(low))
             else {
-                eros::bail!(
+                anyhow::bail!(
                     "\"{raw_key}\" is not a valid encryption key. \
                      It contains non-hex characters."
                 );
@@ -50,7 +50,7 @@ impl Key {
     }
 
     #[tracing::instrument(skip_all)]
-    pub fn parse_json(json: &str) -> eros::Result<Option<Self>> {
+    pub fn parse_json(json: &str) -> anyhow::Result<Option<Self>> {
         use serde_json::Value;
 
         debug!("try find encryption key in JSON");

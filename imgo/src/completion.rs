@@ -60,7 +60,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn completes_json_plans_and_directories() -> eros::Result<()> {
+    fn completes_json_plans_and_directories() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
         fs_err::write(root.join("imgo-plan.json"), "{}")?;
@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn completes_directories_only_for_directory_arguments()
-    -> eros::Result<()> {
+    -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
         fs_err::write(root.join("imgo-plan.json"), "{}")?;

@@ -2,7 +2,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use eros::Context as _;
+use anyhow::Context as _;
 use ino_cli as cli;
 use ino_cli::Choice;
 use ino_cli::Command;
@@ -62,26 +62,26 @@ fn main() -> ExitCode {
 
     match run(&cliopts) {
         Ok(()) => ExitCode::SUCCESS,
-        #[expect(
-            clippy::use_debug,
-            reason = "eros renders context frames only via Debug"
-        )]
         Err(error) => {
-            eprintln!("{error:#?}");
+            eprintln!("{error:#}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn run(cliopts: &CliOpts) -> eros::Result<()> {
+fn run(cliopts: &CliOpts) -> anyhow::Result<()> {
     rlimit::increase_nofile_limit(u64::MAX)?;
 
     debug!(?cliopts);
 
     let root = &cliopts.game_dir;
 
-    eros::ensure!(root.is_dir(), "{} is not a directory", root.display());
-    eros::ensure!(
+    anyhow::ensure!(
+        root.is_dir(),
+        "{} is not a directory",
+        root.display()
+    );
+    anyhow::ensure!(
         fs_err::exists(root.join("locales"))?,
         "Game folder doesn't contain necessary files to be recognized \
          as a RPG Maker game. Maybe the directory is wrong, \
@@ -101,13 +101,10 @@ fn run(cliopts: &CliOpts) -> eros::Result<()> {
             debug!(?system_json, "read encryption key from System.json");
 
             let system_json = fs_err::read_to_string(system_json)?;
-            let key =
-                key::Key::parse_json(&system_json)?.ok_or_else(|| {
-                    eros::error!(
-                        "System.json does not contain encryption key, \
-                         maybe assets are not encrypted?"
-                    )
-                })?;
+            let key = key::Key::parse_json(&system_json)?.context(
+                "System.json does not contain encryption key, \
+                 maybe assets are not encrypted?",
+            )?;
 
             DecryptAction::Full(key)
         }
@@ -144,7 +141,7 @@ fn find(toplevel: &Path, mode: Mode) -> Vec<EncryptedAsset> {
 /// FOOTGUN: returns the *first* match, which may not be the game's
 /// System.json if other files share that name (e.g. bundled plugins).
 #[tracing::instrument]
-fn find_system_json(root: &Path) -> eros::Result<PathBuf> {
+fn find_system_json(root: &Path) -> anyhow::Result<PathBuf> {
     for entry in walkdir::WalkDir::new(root) {
         let entry = entry.context("Failed to locate System.json")?;
         if !entry.file_type().is_dir()
@@ -153,7 +150,7 @@ fn find_system_json(root: &Path) -> eros::Result<PathBuf> {
             return Ok(entry.into_path());
         }
     }
-    eros::bail!("System.json not found in game directory")
+    anyhow::bail!("System.json not found in game directory")
 }
 
 #[cfg(test)]

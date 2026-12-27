@@ -10,10 +10,10 @@ repository.workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+anyhow.workspace = true
 anstream.workspace = true
 anstyle.workspace = true
 ino_cli.workspace = true
-eros.workspace = true
 fs-err.workspace = true
 indicatif.workspace = true
 ino_tracing.workspace = true

@@ -14,12 +14,8 @@ fn main() -> ExitCode {
 
     match applets::command::run(action) {
         Ok(code) => code,
-        #[expect(
-            clippy::use_debug,
-            reason = "eros renders context frames only via Debug"
-        )]
         Err(error) => {
-            eprintln!("{error:#?}");
+            eprintln!("{error:#}");
             ExitCode::FAILURE
         }
     }
