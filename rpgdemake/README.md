@@ -1,6 +1,6 @@
 # rpgdemake
 
-A simple CLI tool for batch decrypting RPG Maker MV/MZ assets,
+A simple CLI tool for batch restoring RPG Maker MV/MZ assets,
 aiming for "blazing fast".
 
 Based on
@@ -100,13 +100,11 @@ with a random encryption key, making it trivially reversable.
 The number "16" is called "headerlength" is rpg_core.js.
 The remaning content is leaved untouched.
 
-But here is a big oversight that a decrypter could
-just discard the first 32 bytes which are the headers and
-smash a corresponding PNG or OGG header onto the remanings,
-and the file is essentially "decrypted". This renders
-the encryption key totally useless, and it's how
-"Petschkos RPG-Maker MV & MZ-File Decrypter"
-can do a keyless restoration.
+For PNG, the first 16 bytes are always the same fixed header,
+so this tool can discard the first 32 bytes and stamp that
+header onto the remaining content without the key. Other formats
+like OGG carry per-file fields (such as the stream serial number)
+in those first 16 bytes, so they still need the key.
 
 Besides the stock RPGM "encryption", there are several
 third-party tools that are not hard to defeat, although
@@ -115,8 +113,7 @@ it's beyond the consideration of this simple tool.
 
 ### Encryption Key
 
-Although the encryption key is seemingly useless,
-there are few tricks to it.
+The key is still needed to restore encrypted audio.
 
 Generally speaking, the 16 bytes encryption key is stored
 in "data/System.json" in a field named "encryptionKey"

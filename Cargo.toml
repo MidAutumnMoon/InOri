@@ -26,6 +26,7 @@ anyhow = "1"
 anstream = "1"
 anstyle = "1"
 fs-err = "3"
+hex = "0.4"
 image = {
     version = "0.25",
     default-features = false,
